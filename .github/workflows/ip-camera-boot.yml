@@ -1,0 +1,184 @@
+name: IP Camera Boot APK
+
+# Builds the Direct Boot app ("IP Camera Boot",
+# com.github.digitallyrefined.androidipcamera.directboot) on every push to
+# direct-boot and every v* tag, then publishes it as a workflow artifact and a
+# GitHub Release (Obtainium can install and update from the releases).
+#
+# The APK must be signed with the same key as the copies already installed on
+# the phones, or Android refuses the update. That key is a debug keystore kept
+# in the IP_CAMERA_BOOT_DEBUG_KEYSTORE secret (base64). The build fails if the
+# secret is missing or the APK's signer is not the expected certificate.
+on:
+  push:
+    branches:
+      - direct-boot
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ip-camera-boot-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and publish IP Camera Boot
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write # create the release and its tag
+    env:
+      APP_ID: com.github.digitallyrefined.androidipcamera.directboot
+      # SHA-256 of the "CN=Android Debug" certificate the phones' copy is signed with.
+      EXPECTED_SIGNER_SHA256: 4aaccde4f4586cfa16c650a28bf0087a07886c0581d11086198b3b63eff851f7
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # Toolchain setup below follows reproducible-build.yml.
+      - name: Read the JDK version pinned by Gradle
+        id: jdk
+        run: |
+          version="$(sed -n 's/^toolchainVersion=//p' gradle/gradle-daemon-jvm.properties)"
+          echo "jdk_version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ steps.jdk.outputs.jdk_version }}
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Install SDK components
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+
+      - name: Install Rust and the Android targets
+        # rustup installs the channel, profile, and targets from rust-toolchain.toml.
+        run: cargo --version
+
+      - name: Route Maven Central through Google's mirror
+        run: |
+          gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "$gradle_home/init.d"
+          cp .github/gradle/maven-central-mirror.gradle "$gradle_home/init.d/"
+
+      - name: Install the signing key as the debug keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.IP_CAMERA_BOOT_DEBUG_KEYSTORE }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::The IP_CAMERA_BOOT_DEBUG_KEYSTORE secret is not set. See DIRECT-BOOT.md (Builds)."
+            exit 1
+          fi
+          # The debug signing config reads $ANDROID_USER_HOME/debug.keystore,
+          # so pin that to ~/.android where the key goes.
+          mkdir -p "$HOME/.android"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
+
+          digest="$(keytool -list -v -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -alias androiddebugkey \
+            | sed -n 's/^[[:space:]]*SHA256: //p' | tr -d ':' | tr 'A-F' 'a-f')"
+          if [ "$digest" != "$EXPECTED_SIGNER_SHA256" ]; then
+            echo "::error::The keystore's certificate (${digest:-unreadable}) is not the expected signer."
+            exit 1
+          fi
+          echo "Keystore certificate SHA-256: $digest"
+
+      - name: Build the IP Camera Boot APK
+        # Same build as on the phones. The OpenTunnel Rust library is built by
+        # Gradle's buildOpenTunnelNative task.
+        run: |
+          ./gradlew -PpreUnlockPilot -PenableAbiSplits=false :app:assembleDebug --no-daemon
+
+      - name: Check the package name and signer
+        id: apk
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/debug/androidipcamera-*-universal-debug.apk)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "::error::Expected one universal debug APK, found ${#apks[@]}."
+            exit 1
+          fi
+          apk="${apks[0]}"
+          build_tools="$ANDROID_HOME/build-tools/36.0.0"
+
+          "$build_tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          badging="$(sed -n '1p' "$RUNNER_TEMP/badging.txt")"
+          echo "$badging"
+          package="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$badging")"
+          version_name="$(sed -n "s/.* versionName='\([^']*\)'.*/\1/p" <<< "$badging")"
+          if [ "$package" != "$APP_ID" ]; then
+            echo "::error::APK package is '$package', expected '$APP_ID'."
+            exit 1
+          fi
+
+          "$build_tools/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/signer.txt"
+          signers="$(grep -c '^Signer #[0-9]* certificate SHA-256 digest: ' "$RUNNER_TEMP/signer.txt" || true)"
+          signer="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/signer.txt")"
+          if [ "$signers" != "1" ] || [ "$signer" != "$EXPECTED_SIGNER_SHA256" ]; then
+            echo "::error::APK signer is '${signer:-unknown}', expected '$EXPECTED_SIGNER_SHA256'."
+            exit 1
+          fi
+
+          short_sha="${GITHUB_SHA::7}"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            # No dotted version in the tag: the app's versionName stays the
+            # same between builds, so Obtainium follows the tag instead.
+            tag="boot-${GITHUB_RUN_NUMBER}-${short_sha}"
+          fi
+          out="$RUNNER_TEMP/ip-camera-boot-${version_name}-${tag}.apk"
+          cp "$apk" "$out"
+          {
+            echo "path=$out"
+            echo "tag=$tag"
+            echo "version_name=$version_name"
+            echo "sha256=$(sha256sum "$out" | cut -d ' ' -f 1)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload the APK as a workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ip-camera-boot-${{ steps.apk.outputs.tag }}
+          path: ${{ steps.apk.outputs.path }}
+          if-no-files-found: error
+
+      - name: Publish a GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.apk.outputs.tag }}
+          APK: ${{ steps.apk.outputs.path }}
+          VERSION_NAME: ${{ steps.apk.outputs.version_name }}
+          APK_SHA256: ${{ steps.apk.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          notes="IP Camera Boot ${VERSION_NAME} built from \`${GITHUB_REF_NAME}\` at ${GITHUB_SHA}.
+
+          - Package: \`${APP_ID}\`
+          - Signer certificate SHA-256: \`${EXPECTED_SIGNER_SHA256}\`
+          - APK SHA-256: \`${APK_SHA256}\`
+          - Build log: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            gh release create "$TAG" "$APK" --verify-tag --latest \
+              --title "IP Camera Boot ${TAG}" --notes "$notes"
+          else
+            gh release create "$TAG" "$APK" --target "$GITHUB_SHA" --latest \
+              --title "IP Camera Boot ${VERSION_NAME} (build ${GITHUB_RUN_NUMBER}, ${GITHUB_SHA::7})" \
+              --notes "$notes"
+          fi

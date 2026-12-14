@@ -41,21 +41,25 @@ class LockedBootActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus || requestedStart) return
-        if (getSystemService(UserManager::class.java).isUserUnlocked) {
-            finish()
-            return
-        }
         requestedStart = true
+        // Start the service while this window is visible even if the phone is already unlocked
+        // (no PIN, or a fast unlock): MIUI and Android 14+ only give a foreground service camera
+        // access when it starts from the foreground, and the plain boot path starts it from the
+        // background.
+        val unlocked = getSystemService(UserManager::class.java).isUserUnlocked
         try {
             startForegroundService(Intent(this, StreamingService::class.java).apply {
                 action = StreamingService.ACTION_START_SERVER
             })
             PreUnlockCamera.markStarted()
             Log.i("PreUnlockCamera", "Requested server startup; device locked=" +
-                getSystemService(KeyguardManager::class.java).isDeviceLocked)
+                getSystemService(KeyguardManager::class.java).isDeviceLocked + ", unlocked=" + unlocked)
         } catch (error: RuntimeException) {
             Log.w("PreUnlockCamera", "Camera service could not start over the lock screen", error)
             finish()
+            return
         }
+        // Nothing to cover once the phone is unlocked.
+        if (unlocked) finish()
     }
 }

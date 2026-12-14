@@ -148,6 +148,10 @@ dd { margin: 3px 0 0; }
   .viewer-header { padding-block: 7px; }
   .identity img { width: 29px; height: 29px; }
   .device-bar { padding-block: 7px; gap: 6px; }
+  .device-list { gap: 5px; scrollbar-width: none; }
+  .device-list::-webkit-scrollbar { display: none; }
+  .device { font-size: 13px; padding-inline: 9px; gap: 5px; max-width: min(168px, 43vw); }
+  .add { font-size: 13px; padding-inline: 9px; }
   .stage { padding: 0; }
   .selection, .stage > .empty { border: 0; border-radius: 0; }
   .camera-heading { min-height: 50px; padding: 3px 8px 3px 10px; }

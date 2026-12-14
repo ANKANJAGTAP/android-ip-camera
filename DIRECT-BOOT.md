@@ -64,3 +64,43 @@ above on every push to `direct-boot` and every `v*` tag, and publishes the APK a
 
 Tested on a Mi 11X (Android 13, MIUI): server, video, audio, recording and the OpenTunnel
 link all work after a restart with the PIN screen untouched, and survive screen-off and unlock.
+
+## Dashboard alerts and installation
+
+The dashboard shows a warning if the camera loses charger power, including a low-battery state
+at 20% or less. The alert is shown inside the open dashboard. Installing the dashboard doesn't
+send notifications when it is closed.
+
+Open the camera's HTTPS link in Safari on iPhone, then use **Share → Add to Home Screen** and
+turn on **Open as Web App** if Safari presents that option. In Chrome on Android, use its menu
+and select **Install app** or **Add to Home screen**. The live dashboard, audio and recordings
+need a connection to the camera. The app serves only public installation assets without a login.
+
+## Light-based torch
+
+In the dashboard, open **Camera → Automatic night mode**, choose **LUX (ambient light sensor)**,
+and set **Torch → On while dark**. The threshold and current sensor reading appear beside the
+trigger. It waits for stable darkness before switching on and uses a higher threshold for the
+daylight transition. If the lit sensor says the room is bright, it briefly checks the light with
+the flashlight off to distinguish real daylight from reflections. Test the sensor with the phone
+in its mount and keep its ambient-light sensor clear.
+
+## Backblaze B2 cloud backup
+
+1. Create a private B2 bucket for camera clips. Under **Lifecycle Rules**, set a rule covering
+   the camera folders (for example `cameras/`). Set **days from uploading to hiding** to **15** and
+   **days from hiding to deleting** to **1**. Clips are visible for 15 days from upload and B2
+   permanently deletes them after one more day. The camera checks the bucket and rule before
+   uploading. B2 runs the lifecycle rule even when the phones are offline.
+2. Create a Backblaze application key restricted to that bucket. It needs `listBuckets`,
+   `listFiles` and `writeFiles`. Use distinct folders such as `cameras/front-door` and
+   `cameras/inside`. Each key can also be restricted to its camera folder.
+3. On each camera phone, open **Settings → Recording → Backblaze B2 backup**, enter the bucket,
+   folder, key ID and key, then enable backup. The key is stored in Android's encrypted
+   preferences. View queue and upload status in the **Recordings** tab of the dashboard.
+
+New, finalized clips enter a persistent queue. Uploads start on validated Wi-Fi, resume after
+outages, and can run before the first PIN unlock while IP Camera Boot is active. B2 verifies the
+clip checksum, and a retry checks for the same uploaded file first. Uploading doesn't remove the
+local copy. Local cleanup frees already uploaded clips first, but can remove queued clips if it
+runs out of space. Playback of B2 copies uses Backblaze's private bucket interface.

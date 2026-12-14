@@ -173,4 +173,16 @@
     <string name="streaming_active">Streaming active</string>
     <string name="switch_camera">Switch Camera</string>
     <string name="toggle_preview">Toggle Preview</string>
+    <string name="pref_cloud_backup">Backblaze B2 backup</string>
+    <string name="pref_cloud_backup_enabled">Upload finished recordings over Wi-Fi</string>
+    <string name="pref_cloud_backup_disabled">Off. Set up a private backup bucket.</string>
+    <string name="pref_cloud_backup_help">Use a private B2 bucket and a key restricted to it. Set a bucket lifecycle rule to keep 15 days of uploads. Each camera needs its own folder.</string>
+    <string name="pref_cloud_backup_bucket">Bucket name</string>
+    <string name="pref_cloud_backup_folder">Camera folder (for example, cameras/front-door)</string>
+    <string name="pref_cloud_backup_key_id">Application key ID</string>
+    <string name="pref_cloud_backup_key">Application key</string>
+    <string name="pref_cloud_backup_key_hint">Blank keeps the saved key</string>
+    <string name="pref_cloud_backup_save">Enable backup</string>
+    <string name="pref_cloud_backup_pause">Pause backup</string>
+    <string name="pref_cloud_backup_save_error">Could not save the backup settings securely.</string>
 </resources>

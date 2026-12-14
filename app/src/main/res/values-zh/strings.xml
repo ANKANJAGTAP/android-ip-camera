@@ -167,4 +167,16 @@
     <string name="streaming_active">推流中</string>
     <string name="switch_camera">切换摄像头</string>
     <string name="toggle_preview">切换预览</string>
+    <string name="pref_cloud_backup">Backblaze B2 备份</string>
+    <string name="pref_cloud_backup_enabled">通过 Wi-Fi 上传已完成的录像</string>
+    <string name="pref_cloud_backup_disabled">已关闭。请设置私有存储桶。</string>
+    <string name="pref_cloud_backup_help">使用私有 B2 存储桶及仅限该存储桶使用的密钥。请设置生命周期规则以保留 15 天的上传文件。每个摄像头需要单独的文件夹。</string>
+    <string name="pref_cloud_backup_bucket">存储桶名称</string>
+    <string name="pref_cloud_backup_folder">摄像头文件夹（例如 cameras/front-door）</string>
+    <string name="pref_cloud_backup_key_id">应用密钥 ID</string>
+    <string name="pref_cloud_backup_key">应用密钥</string>
+    <string name="pref_cloud_backup_key_hint">留空可保留已保存的密钥</string>
+    <string name="pref_cloud_backup_save">启用备份</string>
+    <string name="pref_cloud_backup_pause">暂停备份</string>
+    <string name="pref_cloud_backup_save_error">无法安全保存备份设置。</string>
 </resources>

@@ -148,6 +148,7 @@ class SettingsActivity : AppCompatActivity() {
 
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
             setPreferencesFromResource(R.xml.preferences, rootKey)
+            findPreference<Preference>("cloud_backup_setup")?.let { bindCloudBackupPreference(it, requireContext()) }
 
             findPreference<androidx.preference.ListPreference>("app_language")?.apply {
                 // The locale itself is stored by AppCompat. Keeping this preference

@@ -10,7 +10,9 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.preference.PreferenceManager
 import com.github.digitallyrefined.androidipcamera.activities.LockedBootActivity
+import com.github.digitallyrefined.androidipcamera.helpers.AutoNightMode
 import com.github.digitallyrefined.androidipcamera.helpers.MotionMonitor
+import com.github.digitallyrefined.androidipcamera.helpers.NightMode
 import com.github.digitallyrefined.androidipcamera.helpers.TlsHelper
 import com.github.digitallyrefined.androidipcamera.opentunnel.OpenTunnelConfig
 
@@ -43,6 +45,10 @@ internal object PreUnlockCamera {
         if (!prefs.contains("server_port")) editor.putString("server_port", "4445")
         if (!prefs.contains("start_on_boot")) editor.putBoolean("start_on_boot", true)
         if (prefs.getString("listen_interface", null) == "127.0.0.1") editor.remove("listen_interface")
+        if (!prefs.contains(AutoNightMode.PREF_MODE) && AutoNightMode.hasLightSensor(context)) {
+            editor.putString(AutoNightMode.PREF_MODE, AutoNightMode.MODE_LUX)
+                .putString(NightMode.PREF_TORCH_MODE, NightMode.TORCH_MODE_ALWAYS)
+        }
         editor.remove(OpenTunnelConfig.PREF_ENABLED)
             .putString(MotionMonitor.PREF_MODE, MotionMonitor.MODE_CONTINUOUS)
             .remove("pre_unlock_pilot_defaults")

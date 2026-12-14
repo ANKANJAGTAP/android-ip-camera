@@ -702,6 +702,13 @@ class StreamingServerHelper(
             val uri = requestParts[1]
             val path = uri.substringBefore('?')
 
+            pwaAsset(httpMethod, path)?.let { asset ->
+                val body = context.assets.open(asset.name).use { it.readBytes() }
+                writeFixedResponse(writer, outputStream, "200 OK", asset.contentType, body,
+                    "Cache-Control: ${asset.cacheControl}\r\nX-Content-Type-Options: nosniff\r\n")
+                return
+            }
+
             val secureStorage = SecureStorage(context)
             val rawUsername = secureStorage.getSecureString(SecureStorage.KEY_USERNAME, "") ?: ""
             val rawPassword = secureStorage.getSecureString(SecureStorage.KEY_PASSWORD, "") ?: ""
@@ -2011,7 +2018,10 @@ class StreamingServerHelper(
                     })
                 }
             })
-            put("status", deviceStatusJson(recordStatus, batteryPercent, wifiStrength, temperatureC))
+            put("status", deviceStatusJson(recordStatus, batteryPercent, wifiStrength, temperatureC).apply {
+                put("charging", ChargingAlerts.status(context))
+                put("cloudBackup", CloudRecordings.status(context))
+            })
             put("settings", JSONObject().apply {
                 // Keep global stream-level settings here; per-camera lens settings are exposed
                 // under `cameras[].lensSettings` and should be used by the UI.

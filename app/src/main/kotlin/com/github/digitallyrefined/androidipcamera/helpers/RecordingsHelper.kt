@@ -100,7 +100,11 @@ object RecordingsHelper {
         val usage = storageUsage(context) ?: return 0
         if (!shouldTrim(usage.totalBytes, usage.availableBytes, limitPercent)) return 0
         var deleted = 0
-        for (file in oldestFiles(context)) {
+        val pending = CloudRecordings.pendingPaths(context)
+        // When Wi-Fi is down, free space from other clips first. If pending files consume the
+        // whole allocation, retain the oldest-first safety valve so recording can continue.
+        val oldest = oldestFiles(context).sortedBy { it.path in pending }
+        for (file in oldest) {
             if (file.path == activePath()) continue
             // Re-read after every delete: the freed space is what decides when to stop, and it
             // avoids relying on file sizes that some storage providers report as 0.

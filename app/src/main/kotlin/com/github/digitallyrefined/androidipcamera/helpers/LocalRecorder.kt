@@ -259,11 +259,15 @@ class LocalRecorder(
             }
         }
         var wasMuxerStarted = false
+        var muxerFinalized = false
         synchronized(muxerLock) {
             released = true                         // blocks future feed methods
             wasMuxerStarted = muxerStarted
             if (muxerStarted) {
-                try { muxer?.stop() } catch (e: Exception) {
+                try {
+                    muxer?.stop()
+                    muxerFinalized = true
+                } catch (e: Exception) {
                     Log.e(TAG, "muxer.stop(): ${e.message}")
                 }
             }
@@ -284,7 +288,7 @@ class LocalRecorder(
             finalizeOutput()
             Log.i(TAG, "Recording stopped & saved: ${recordingLocation()}")
             val path = relativePath
-            if (path.isNotBlank()) {
+            if (muxerFinalized && path.isNotBlank()) {
                 try {
                     onFinalized?.invoke(path)
                 } catch (e: Exception) {

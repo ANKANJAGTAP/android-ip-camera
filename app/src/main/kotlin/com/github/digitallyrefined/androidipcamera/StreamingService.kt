@@ -339,6 +339,10 @@ class StreamingService : LifecycleService() {
 
     /** Continuous torch while the automatic night profile is active. */
     @Volatile private var alwaysTorchActive = false
+    @Volatile private var checkingDaylightWithoutTorch = false
+    private val nightEvaluation = Mutex()
+    private val ambientLightTransition = AmbientLightTransition()
+    private var lastDaylightProbeMs: Long? = null
     /** Overheat protection has paused streaming and must also hold the torch off. */
     @Volatile private var overheatPaused = false
     private var alwaysTorchJob: kotlinx.coroutines.Job? = null
@@ -638,6 +642,14 @@ class StreamingService : LifecycleService() {
         startAutoNightModeLoop()
         AutoNightMode.syncLuxMonitor(this)
         startOverheatMonitor()
+        lifecycleScope.launch(Dispatchers.IO) {
+            val chargingAlerts = ChargingAlerts(this@StreamingService)
+            while (isActive) {
+                chargingAlerts.poll()
+                delay(5_000L)
+            }
+        }
+        lifecycleScope.launch(Dispatchers.IO) { CloudRecordings(this@StreamingService).uploadLoop() }
         startCameraWatchdog()
         startProcessPauseCheck()
         startEcoIdleLoop()
@@ -2853,7 +2865,7 @@ class StreamingService : LifecycleService() {
                 }
                 val mode = AutoNightMode.mode(this@StreamingService)
                 delay(
-                    if (AutoNightMode.modeIncludesCameraAe(mode) ||
+                    if (AutoNightMode.modeIncludesCameraAe(mode) || AutoNightMode.modeIncludesLux(mode) ||
                         (onDemandMode() &&
                             NightMode.torchMode(this@StreamingService) == NightMode.TORCH_MODE_ALWAYS)
                     ) {
@@ -3046,7 +3058,9 @@ class StreamingService : LifecycleService() {
         applyRecordingMode(MotionMonitor.modeFor(this))
     }
 
-    private fun evaluateAutoNightMode() {
+    private suspend fun evaluateAutoNightMode() = nightEvaluation.withLock { evaluateNightTrigger() }
+
+    private suspend fun evaluateNightTrigger() {
         val mode = AutoNightMode.mode(this)
         val onDemand = onDemandMode()
         if (mode == AutoNightMode.MODE_OFF) {
@@ -3082,11 +3096,11 @@ class StreamingService : LifecycleService() {
             return
         }
 
-        // Camera AE and LUX read the scene the torch itself lights. While a torch-lit On demand
-        // session is running, keep that session's darkness decision instead of letting the lit
-        // scene immediately turn the torch back off. The idle reset clears it for the next viewer.
+        // Camera AE and combined GPS/LUX may latch until the on-demand session ends. Pure
+        // ambient mode can confirm daylight even while a viewer keeps the torch on.
         if (onDemand && onDemandCameraInUse() && alwaysTorchActive &&
-            NightMode.torchMode(this) == NightMode.TORCH_MODE_ALWAYS && triggerLatchesTorch(mode)
+            NightMode.torchMode(this) == NightMode.TORCH_MODE_ALWAYS &&
+            mode != AutoNightMode.MODE_LUX && triggerLatchesTorch(mode)
         ) {
             if (overheatPaused) {
                 stopAlwaysTorch()
@@ -3105,6 +3119,7 @@ class StreamingService : LifecycleService() {
             applyGrayscaleState()
             return
         }
+        if (mode != AutoNightMode.mode(this)) return
         // A decision can be computed just as the last On demand viewer leaves. Never re-arm night
         // mode from that stale decision: the idle reset below/after the stop must win.
         if (mode == AutoNightMode.MODE_CAMERA_AE && onDemand && !onDemandCameraInUse()) {
@@ -3148,7 +3163,7 @@ class StreamingService : LifecycleService() {
      * The automatic trigger's light/dark decision for [mode] (true = dark), or null while the
      * trigger has no usable input yet (no location fix, no light reading, no camera telemetry).
      */
-    private fun autoNightDecision(mode: String): Boolean? {
+    private suspend fun autoNightDecision(mode: String): Boolean? {
         val gpsNight = if (AutoNightMode.modeIncludesGps(mode)) {
             val location = AutoNightMode.resolveLocation(this)
             if (location == null) {
@@ -3167,12 +3182,22 @@ class StreamingService : LifecycleService() {
         }
 
         val luxNight = if (AutoNightMode.modeIncludesLux(mode)) {
-            val lux = AutoNightMode.readLux(this)
+            val lux = AutoNightMode.currentLux(this)
+            val threshold = AutoNightMode.luxThreshold(this)
             if (lux == null) {
                 Log.d(TAG, "Auto night mode ($mode) is waiting for a light sensor reading")
                 null
+            } else if (mode == AutoNightMode.MODE_LUX) {
+                val dark = AutoNightMode.currentDark()
+                val next = ambientLightTransition.observe(lux, threshold, dark, SystemClock.elapsedRealtime())
+                if (next == false && dark == true && threshold > 0 && alwaysTorchActive &&
+                    !manualTorchRequested()) {
+                    !confirmAmbientDaylight(threshold)
+                } else {
+                    next
+                }
             } else {
-                lux < AutoNightMode.luxThreshold(this)
+                lux < threshold
             }
         } else {
             null
@@ -3191,6 +3216,28 @@ class StreamingService : LifecycleService() {
                 AutoNightMode.cameraAeExitLuma(this),
             )
             else -> AutoNightMode.shouldBeNight(mode, gpsNight, luxNight)
+        }
+    }
+
+    private fun manualTorchRequested(): Boolean =
+        PreferenceManager.getDefaultSharedPreferences(this).getString(PREF_CAMERA_TORCH, "off") == "on"
+
+    /** Check that an apparent day transition is not the torch reflecting into the sensor. */
+    private suspend fun confirmAmbientDaylight(threshold: Int): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (lastDaylightProbeMs?.let { now - it < 60_000L } == true) return false
+        lastDaylightProbeMs = now
+        checkingDaylightWithoutTorch = true
+        var bright = false
+        try {
+            kotlinx.coroutines.withContext(Dispatchers.Main.immediate) { applyTorch(false) }
+            delay(750)
+            val luxWithoutTorch = AutoNightMode.readLux(this, timeoutMs = 1_000L)
+            bright = luxWithoutTorch != null && luxWithoutTorch >= AmbientLightTransition.daylightThreshold(threshold)
+            return bright
+        } finally {
+            if (bright) stopAlwaysTorch()
+            checkingDaylightWithoutTorch = false
         }
     }
 
@@ -5574,7 +5621,13 @@ class StreamingService : LifecycleService() {
                     enc.height,
                     trigger,
                     microphoneAudio.takeIf { it.isAvailable() },
-                    onFinalized = { path -> FtpUploadScheduler.enqueue(this, path) },
+                    onFinalized = { path ->
+                        try {
+                            CloudRecordings.enqueue(this, path)
+                        } finally {
+                            FtpUploadScheduler.enqueue(this, path)
+                        }
+                    },
                 )
                 recorder.start()
                 enc.requestKeyFrame()
@@ -6080,7 +6133,7 @@ class StreamingService : LifecycleService() {
         alwaysTorchJob?.cancel()
         alwaysTorchJob = lifecycleScope.launch(Dispatchers.Main) {
             while (isActive && alwaysTorchActive) {
-                applyTorch(true)
+                if (!checkingDaylightWithoutTorch) applyTorch(true)
                 delay(500)
             }
         }

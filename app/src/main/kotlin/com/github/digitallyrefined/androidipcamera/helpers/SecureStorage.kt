@@ -50,6 +50,7 @@ class SecureStorage(context: Context) {
         const val KEY_CERT_PASSWORD = "secure_cert_password"
         const val KEY_JWT_SECRET = "secure_jwt_secret"
         const val KEY_FTP_PASSWORD = "secure_ftp_password"
+        const val KEY_B2_APPLICATION_KEY = "secure_b2_application_key"
     }
 
     private fun createEncryptedPreferences(context: Context): SharedPreferences = synchronized(initializationLock) {
@@ -125,12 +126,14 @@ class SecureStorage(context: Context) {
     // KTX's edit() helper cannot surface commit()'s Boolean result, but callers depend on it.
     @SuppressLint("UseKtx")
     fun putSecureString(key: String, value: String?): Boolean {
+        if (key == KEY_B2_APPLICATION_KEY && encryptedPrefs !is EncryptedSharedPreferences) return false
         // Use commit() to ensure synchronous write for critical data like certificate passwords
         return encryptedPrefs.edit().putString(key, value).commit()
     }
 
     // Retrieve sensitive data securely
     fun getSecureString(key: String, defaultValue: String? = null): String? {
+        if (key == KEY_B2_APPLICATION_KEY && encryptedPrefs !is EncryptedSharedPreferences) return defaultValue
         val stored = encryptedPrefs.getString(key, null)
         if (stored != null && stored.isNotEmpty()) return stored
 

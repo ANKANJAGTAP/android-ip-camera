@@ -4,7 +4,18 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#121212" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/pwa/icon-180.png" />
   <title data-i18n="app.title"></title>
+  <script>
+    if (window.isSecureContext && 'serviceWorker' in navigator) {
+      window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(error => {
+        console.warn('Camera dashboard service worker registration failed:', error);
+      }));
+    }
+  </script>
   <style>
     body {
       background: #121212;
@@ -14,6 +25,7 @@
       display: flex;
       flex-direction: column;
       height: 100vh;
+      height: 100dvh;
       overflow: hidden;
     }
 
@@ -35,6 +47,17 @@
       align-items: center;
       z-index: 10;
     }
+
+    .charging-alert {
+      padding: 8px 16px;
+      font-size: .9rem;
+      background: #302612;
+      color: #ffe3a0;
+      border-bottom: 1px solid #745822;
+    }
+
+    .charging-alert[data-state="low"] { background: #391b18; color: #ffc0b9; }
+    .charging-alert[data-state="restored"] { background: #173023; color: #b8f2c9; }
 
     .header h2 {
       margin: 0;
@@ -737,6 +760,7 @@
     </div>
   </div>
 
+  <div id="chargingAlert" class="charging-alert" role="status" hidden></div>
   <div class='main'>
     <div class='stream-container fit' id='streamContainer'>
       <div id="statusOverlay" class="status-overlay" style="display: none;">
@@ -1267,6 +1291,7 @@
 
         <div id='tabRecordings' class='tab-pane' role='tabpanel' aria-labelledby='tabRecordingsBtn'>
           <div id="recordingsSection">
+            <p id="cloudBackupStatus" class="recordings-status" hidden></p>
             <div class="recordings-toolbar">
               <span id="recordingsStatusSummary" class="recordings-status" data-i18n="recordings.statusInitial"></span>
               <button id="recordSettingsBtn" class="btn recordings-toolbar-btn" type="button"
@@ -5729,11 +5754,39 @@
       updateFocusUi();
     }
 
+    function updateChargingAlert(status) {
+      const alert = getElById('chargingAlert');
+      const power = status.charging;
+      if (!alert || typeof power?.connected !== 'boolean') return;
+      const level = status.batteryPercent;
+      const percentage = Number.isFinite(level) && level >= 0 ? ` · ${level}%` : '';
+      const low = !power.connected && level >= 0 && level <= power.lowBatteryPercent;
+      const restored = power.connected && power.changedAt > 0 && Math.abs(Date.now() - power.changedAt) < 300000;
+      const state = low ? 'low' : !power.connected ? 'unplugged' : restored ? 'restored' : '';
+      const message = state ? t(`status.power.${state}`) + percentage : '';
+      alert.hidden = !message;
+      alert.dataset.state = state;
+      if (alert.textContent !== message) alert.textContent = message;
+    }
+
+    function updateCloudBackupStatus(backup) {
+      const summary = getElById('cloudBackupStatus');
+      if (!summary) return;
+      summary.hidden = !backup?.enabled;
+      if (summary.hidden) return;
+      const parts = [t('cloud.title'), t(`cloud.${backup.state}`),
+        t('cloud.queued').replace('{count}', backup.queued || 0)];
+      if (backup.missing > 0) parts.push(t('cloud.missing').replace('{count}', backup.missing));
+      summary.textContent = parts.join(' · ');
+    }
+
     function updateStatusOverlay(data) {
       const batteryEl = getElById('batteryStatus');
       const wifiEl = getElById('wifiStatus');
       const tempEl = getElById('tempStatus');
       const status = data.status || {};
+      updateChargingAlert(status);
+      updateCloudBackupStatus(status.cloudBackup);
 
       if (batteryEl && typeof status.batteryPercent === 'number') {
         if (status.batteryPercent < 0) {

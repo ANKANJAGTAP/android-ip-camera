@@ -14,18 +14,18 @@ object AppRunState {
     private const val KEY_RUNNING = "running"
 
     fun markRunning(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = PreUnlockCamera.storage(context).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_RUNNING, false)) {
             prefs.edit { putBoolean(KEY_RUNNING, true) }
         }
     }
 
     fun markStopped(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        PreUnlockCamera.storage(context).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit { putBoolean(KEY_RUNNING, false) }
     }
 
     fun wasRunning(context: Context): Boolean =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        PreUnlockCamera.storage(context).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_RUNNING, false)
 }

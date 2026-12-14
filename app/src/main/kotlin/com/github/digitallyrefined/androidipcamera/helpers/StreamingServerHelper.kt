@@ -257,7 +257,10 @@ class StreamingServerHelper(
     @Volatile
     private var talkWatchdogStarted = false
 
-    // SECURITY: Rate limiting constants (only for unauthenticated connections)
+    // SECURITY: Failed-login throttling (wrong or malformed credentials only)
+    private val AUTH_CHALLENGE_HEADER = "WWW-Authenticate: Basic realm=\"Android IP Camera\"\r\n"
+    private val FAILED_AUTH_DELAY_MS = 300L          // every wrong password
+    private val FAILED_AUTH_BLOCKED_DELAY_MS = 2_000L // after MAX_FAILED_ATTEMPTS from one address
     private val MAX_FAILED_ATTEMPTS = 5  // 5 failed attempts allowed
     private val BLOCK_DURATION_MS = 15 * 60 * 1000L // 15 minutes block for unauthenticated
     private val RESET_WINDOW_MS = 10 * 60 * 1000L // 10 minutes reset window
@@ -770,25 +773,32 @@ class StreamingServerHelper(
             }
 
             var isViewOnly = false
+
+            // Rejects a wrong or malformed login. Repeated failures from one address are slowed
+            // down instead of answered with 429: behind OpenTunnel every visitor shares the
+            // bridge's loopback address, and a 429 would hide the login prompt from everyone.
+            // The challenge header lets the browser ask again after a typo.
+            fun rejectCredentials(detail: String) {
+                val blocked = isRateLimited(clientIp)
+                if (!blocked) recordFailedAttempt(clientIp)
+                Thread.sleep(if (blocked) FAILED_AUTH_BLOCKED_DELAY_MS else FAILED_AUTH_DELAY_MS)
+                writeFixedResponse(
+                    writer, outputStream, "401 Unauthorized", "text/plain",
+                    "Unauthorized. Check username and password in the app settings.\r\n",
+                    AUTH_CHALLENGE_HEADER
+                )
+                socket.close()
+                if (!blocked) onLog("SECURITY: Failed authentication attempt from $clientIp$detail")
+            }
+
             if (enableAuth) {
                 if (authHeaderPair == null) {
-                    // Rate limiting ONLY applies to unauthenticated requests
-                    if (isRateLimited(clientIp)) {
-                        writeFixedResponse(
-                            writer, outputStream, "429 Too Many Requests", null,
-                            "Too Many Requests. Retry after 30 seconds or restart the app.\r\n",
-                            "Retry-After: 30\r\n" // Reduced to 30 seconds for unauthenticated
-                        )
-                        socket.close()
-                        onLog("SECURITY: Rate limited unauthenticated request from $clientIp")
-                        Thread.sleep(100)
-                        return
-                    }
-                    recordFailedAttempt(clientIp)
+                    // No password was tried, so there is nothing to throttle: always send the
+                    // login challenge so the browser shows its prompt.
                     writeFixedResponse(
                         writer, outputStream, "401 Unauthorized", "text/plain",
                         "Unauthorized. Check username and password in the app settings.\r\n",
-                        "WWW-Authenticate: Basic realm=\"Android IP Camera\"\r\n"
+                        AUTH_CHALLENGE_HEADER
                     )
                     socket.close()
                     return
@@ -801,23 +811,7 @@ class StreamingServerHelper(
                     String(decoded)
                 } catch (e: IllegalArgumentException) {
                     // Malformed base64
-                    if (isRateLimited(clientIp)) {
-                        writeFixedResponse(
-                            writer, outputStream, "429 Too Many Requests", null,
-                            ByteArray(0), "Retry-After: 30\r\n"
-                        )
-                        socket.close()
-                        onLog("SECURITY: Rate limited malformed auth attempt from $clientIp")
-                        Thread.sleep(100)
-                        return
-                    }
-                    recordFailedAttempt(clientIp)
-                    writeFixedResponse(
-                        writer, outputStream, "401 Unauthorized", "text/plain",
-                        "Unauthorized. Check username and password in the app settings.\r\n"
-                    )
-                    socket.close()
-                    onLog("SECURITY: Failed authentication attempt from $clientIp (malformed base64)")
+                    rejectCredentials(" (malformed base64)")
                     return
                 }
 
@@ -842,24 +836,7 @@ class StreamingServerHelper(
                 ) {
                     isViewOnly = true
                 } else {
-                    // Rate limiting ONLY applies to failed authentication attempts
-                    if (isRateLimited(clientIp)) {
-                        writeFixedResponse(
-                            writer, outputStream, "429 Too Many Requests", null,
-                            ByteArray(0), "Retry-After: 30\r\n" // Reduced to 30 seconds for failed auth
-                        )
-                        socket.close()
-                        onLog("SECURITY: Rate limited failed auth attempt from $clientIp")
-                        Thread.sleep(100)
-                        return
-                    }
-                    recordFailedAttempt(clientIp)
-                    writeFixedResponse(
-                        writer, outputStream, "401 Unauthorized", "text/plain",
-                        "Unauthorized. Check username and password in the app settings.\r\n"
-                    )
-                    socket.close()
-                    onLog("SECURITY: Failed authentication attempt from $clientIp")
+                    rejectCredentials("")
                     return
                 }
             }

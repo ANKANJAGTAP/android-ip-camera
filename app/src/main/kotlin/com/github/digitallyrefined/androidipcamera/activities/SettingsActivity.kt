@@ -1,5 +1,7 @@
 package com.github.digitallyrefined.androidipcamera.activities
 
+import com.github.digitallyrefined.androidipcamera.PreUnlockCamera
+
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -46,7 +48,7 @@ import java.io.File
 
 class SettingsActivity : AppCompatActivity() {
     override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(LocaleFallback.wrap(newBase))
+        super.attachBaseContext(LocaleFallback.wrap(PreUnlockCamera.storage(newBase)))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

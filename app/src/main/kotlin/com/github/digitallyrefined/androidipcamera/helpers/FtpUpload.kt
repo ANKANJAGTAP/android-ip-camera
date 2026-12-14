@@ -113,6 +113,11 @@ object FtpUploadScheduler {
     fun enqueue(context: Context, relativePath: String) {
         val config = FtpSettings.read(context)
         if (!config.enabled || config.host.isBlank()) return
+        // WorkManager only starts after the first unlock; clips finished before that stay local.
+        if (!context.getSystemService(android.os.UserManager::class.java).isUserUnlocked) {
+            android.util.Log.i("FtpUploadScheduler", "Phone not unlocked since boot; keeping $relativePath local")
+            return
+        }
         val data = Data.Builder().putString(FtpUploadWorker.KEY_PATH, relativePath).build()
         val request = OneTimeWorkRequestBuilder<FtpUploadWorker>()
             .setInputData(data)

@@ -30,6 +30,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.os.UserManager
 import android.util.Log
 import android.util.Size
 import android.widget.Toast
@@ -83,7 +84,7 @@ private typealias RecordingResponse = Triple<Boolean, String, String>
 @Suppress("DEPRECATION")
 class StreamingService : LifecycleService() {
     override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(LocaleFallback.wrap(newBase))
+        super.attachBaseContext(LocaleFallback.wrap(PreUnlockCamera.storage(newBase)))
     }
 
 
@@ -190,7 +191,7 @@ class StreamingService : LifecycleService() {
     }
     /** Shared OSD renderer, so MJPEG, the GL H.264 pipe and the CPU H.264 path agree. */
     private val osdRenderer by lazy {
-        CameraOverlayRenderer(applicationContext) { currentOsdCameraName() }
+        CameraOverlayRenderer(PreUnlockCamera.storage(applicationContext)) { currentOsdCameraName() }
     }
     /** Serializes manual and motion-triggered recording start/stop transitions. */
     private val recordingLock = Any()
@@ -363,6 +364,21 @@ class StreamingService : LifecycleService() {
     var onClientConnected: (() -> Unit)? = null
     var onClientDisconnected: (() -> Unit)? = null
     var onLog: ((String) -> Unit)? = null
+
+    /**
+     * Power off and Restart kill the process without destroying the service, which leaves the
+     * open MP4 without its index. Android announces those shutdowns first, so finish the clip
+     * here. The saved recording mode is untouched, so recording resumes after the next boot.
+     */
+    private val shutdownReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_SHUTDOWN) return
+            Log.i(TAG, "Phone is shutting down; saving the current recording")
+            recordLog(AppLogSource.SERVICE, "Shutdown: saving the current recording")
+            stopContinuousRecording()
+            safeStopRecording()
+        }
+    }
 
     private val notificationChannelReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -625,6 +641,8 @@ class StreamingService : LifecycleService() {
         startCameraWatchdog()
         startProcessPauseCheck()
         startEcoIdleLoop()
+        ContextCompat.registerReceiver(this, shutdownReceiver,
+            IntentFilter(Intent.ACTION_SHUTDOWN), ContextCompat.RECEIVER_NOT_EXPORTED)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             registerReceiver(notificationChannelReceiver,
                 IntentFilter(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED))
@@ -664,6 +682,7 @@ class StreamingService : LifecycleService() {
     override fun onDestroy() {
         super.onDestroy()
         recordLog(AppLogSource.SERVICE, "Service destroyed")
+        try { unregisterReceiver(shutdownReceiver) } catch (_: Exception) {}
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
             try { unregisterReceiver(notificationChannelReceiver) } catch (_: Exception) {}
         stopContinuousRecording()
@@ -2502,7 +2521,12 @@ class StreamingService : LifecycleService() {
             // An explicit CameraX choice wins over the miss hold: the user asked for the
             // preview pipeline (e.g. stable focus on a LEGACY phone), and a Camera1 snapshot
             // start would reintroduce exactly the video-AF hunting they opted out of.
-            val useCamera1 = demand.frames && (api == "camera1" || (api == "auto" && cameraXMissed))
+            // CameraX's manifest initializer is unavailable before the first unlock. Camera1
+            // can open from the visible lock-screen activity without accessing that initializer.
+            val lockedBoot = BuildConfig.PRE_UNLOCK_PILOT &&
+                !getSystemService(UserManager::class.java).isUserUnlocked
+            val useCamera1 = lockedBoot ||
+                (demand.frames && (api == "camera1" || (api == "auto" && cameraXMissed)))
             if (useCamera1) {
                 if (cameraXMissed) {
                     Log.i(TAG, "CameraX recently bound without frames on this device and frames are needed, using Camera1 backend")

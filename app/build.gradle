@@ -3,6 +3,12 @@ plugins {
 }
 
 def skipSigning = project.hasProperty('skipSigning')
+def preUnlockPilot = project.hasProperty('preUnlockPilot')
+def pilotNativeLibraries = findProperty('pilotNativeLibraries')
+if (pilotNativeLibraries && !preUnlockPilot) {
+    throw new GradleException('pilotNativeLibraries is only supported for the pre-unlock pilot')
+}
+
 def enableAbiSplits = (findProperty('enableAbiSplits') ?: 'true').toBoolean()
 // Opt-in strictness for CI: turn compiler and lint warnings into build failures.
 // Local builds keep the default (warnings only) unless -PstrictChecks is passed.
@@ -25,6 +31,8 @@ android {
         targetSdk = 36
         versionCode = 240
         versionName = "0.24.0"
+        buildConfigField 'boolean', 'PRE_UNLOCK_PILOT', preUnlockPilot.toString()
+        manifestPlaceholders = [cameraAppLabel: preUnlockPilot ? 'IP Camera Boot' : 'Android IP Camera']
 
         // https://f-droid.org/docs/Reproducible_Builds/#pngs-generated-from-vector-drawables
         vectorDrawables.generatedDensities = []
@@ -80,6 +88,7 @@ android {
 
     buildTypes {
         debug {
+            if (preUnlockPilot) applicationIdSuffix '.directboot'
             minifyEnabled = false
             // https://f-droid.org/docs/Reproducible_Builds/#png-crushcrunch
             crunchPngs = false
@@ -102,8 +111,10 @@ android {
     sourceSets {
         main {
             // Filled by buildOpenTunnelNative before the APK's JNI folders are merged.
-            jniLibs.srcDirs += ["${project.layout.buildDirectory.get().asFile}/rustJniLibs"]
+            jniLibs.srcDirs += [pilotNativeLibraries ? file(pilotNativeLibraries) :
+                "${project.layout.buildDirectory.get().asFile}/rustJniLibs"]
         }
+        if (preUnlockPilot) debug.manifest.srcFile 'src/preUnlockPilot/AndroidManifest.xml'
     }
 
     compileOptions {
@@ -113,6 +124,7 @@ android {
 
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
 
     lint {
@@ -361,7 +373,7 @@ tasks.named("buildOpenTunnelNativeArmv7").configure {
 }
 
 tasks.matching { it.name == "preBuild" }.configureEach {
-    dependsOn "buildOpenTunnelNative"
+    if (!pilotNativeLibraries) dependsOn "buildOpenTunnelNative"
 }
 
 dependencies {

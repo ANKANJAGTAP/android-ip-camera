@@ -14,6 +14,8 @@ import androidx.core.net.toUri
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import androidx.preference.PreferenceManager
+import com.github.digitallyrefined.androidipcamera.BuildConfig
+import com.github.digitallyrefined.androidipcamera.PreUnlockCamera
 import java.io.File
 import java.io.InputStream
 
@@ -114,6 +116,7 @@ object RecordingsHelper {
 
     /** Returns the user-chosen folder tree URI, or null when the default location is used. */
     fun customStorageUri(context: Context): Uri? {
+        if (BuildConfig.PRE_UNLOCK_PILOT) return null
         val s = PreferenceManager.getDefaultSharedPreferences(context)
             .getString(PREF_RECORDING_STORAGE_URI, null)
         if (s.isNullOrBlank()) return null
@@ -122,6 +125,7 @@ object RecordingsHelper {
 
     /** Human-readable root folder label for the web UI: the custom folder name or the default path. */
     fun folderLabel(context: Context): String {
+        if (BuildConfig.PRE_UNLOCK_PILOT) return "Private camera recordings"
         val uri = customStorageUri(context) ?: return DEFAULT_RELATIVE_PATH
         val root = try { DocumentFile.fromTreeUri(context, uri) } catch (_: Exception) { null }
         return root?.name ?: DEFAULT_RELATIVE_PATH
@@ -156,6 +160,7 @@ object RecordingsHelper {
 
     fun list(context: Context, dir: String = ""): List<RecordingEntry> {
         val normalized = normalizeRelativePath(dir) ?: return emptyList()
+        privateRoot(context)?.let { return listLegacy(normalized, it) }
         return when {
             customRoot(context) != null -> listCustom(context, normalized)
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> listMediaStore(context, normalized)
@@ -167,6 +172,7 @@ object RecordingsHelper {
     fun open(context: Context, path: String): OpenRecording? {
         val normalized = normalizeRelativePath(path) ?: return null
         if (normalized.isEmpty()) return null
+        privateRoot(context)?.let { return openLegacy(normalized, it) }
         return when {
             customRoot(context) != null -> openCustom(context, normalized)
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> openMediaStore(context, normalized)
@@ -178,6 +184,7 @@ object RecordingsHelper {
     fun delete(context: Context, path: String): DeleteResult {
         val normalized = normalizeRelativePath(path) ?: return DeleteResult.NOT_FOUND
         if (normalized.isEmpty()) return DeleteResult.NOT_FOUND
+        privateRoot(context)?.let { return deleteLegacy(normalized, it) }
         return when {
             customRoot(context) != null -> deleteCustom(context, normalized)
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> deleteMediaStore(context, normalized)
@@ -207,7 +214,11 @@ object RecordingsHelper {
     private data class StoredFile(val path: String, val sizeBytes: Long, val modifiedMs: Long)
 
     /** Root path of the volume that holds the recordings (default storage or the SAF volume). */
+    internal fun privateRoot(context: Context): File? =
+        if (BuildConfig.PRE_UNLOCK_PILOT) File(PreUnlockCamera.storage(context).filesDir, "recordings") else null
+
     private fun storageRoot(context: Context): File? {
+        privateRoot(context)?.let { return it.parentFile }
         val uri = customStorageUri(context) ?: return Environment.getExternalStorageDirectory()
         val docId = try {
             DocumentsContract.getTreeDocumentId(uri)
@@ -241,6 +252,7 @@ object RecordingsHelper {
     }
 
     private fun oldestFiles(context: Context): List<StoredFile> = when {
+        BuildConfig.PRE_UNLOCK_PILOT -> legacyFiles(requireNotNull(privateRoot(context)))
         customRoot(context) != null -> customFiles(context)
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> mediaStoreFiles(context)
         else -> legacyFiles()
@@ -308,7 +320,7 @@ object RecordingsHelper {
         return out
     }
 
-    private fun legacyFiles(): List<StoredFile> {
+    private fun legacyFiles(root: File = legacyRoot()): List<StoredFile> {
         val out = mutableListOf<StoredFile>()
 
         fun walk(dir: File, prefix: String) {
@@ -327,7 +339,7 @@ object RecordingsHelper {
             }
         }
 
-        walk(legacyRoot(), "")
+        walk(root, "")
         return out
     }
 
@@ -609,14 +621,9 @@ object RecordingsHelper {
     private fun legacyRoot(): File =
         File(Environment.getExternalStoragePublicDirectory(DEFAULT_PUBLIC_DIR), LocalRecorder.SUBDIR)
 
-    private fun legacyDir(dir: String): File =
-        if (dir.isEmpty()) legacyRoot() else File(legacyRoot(), dir)
-
-    private fun legacyFile(path: String): File? = File(legacyRoot(), path).takeIf { it.isFile }
-
-    private fun listLegacy(dir: String): List<RecordingEntry> {
+    private fun listLegacy(dir: String, root: File = legacyRoot()): List<RecordingEntry> {
         val children = try {
-            legacyDir(dir).listFiles()
+            File(root, dir).listFiles()
         } catch (_: Exception) {
             null
         } ?: return emptyList()
@@ -631,15 +638,15 @@ object RecordingsHelper {
         return directories + files
     }
 
-    private fun openLegacy(path: String): OpenRecording? = try {
-        val file = legacyFile(path) ?: return null
+    private fun openLegacy(path: String, root: File = legacyRoot()): OpenRecording? = try {
+        val file = File(root, path).takeIf { it.isFile } ?: return null
         OpenRecording(file.inputStream(), file.length())
     } catch (_: Exception) {
         null
     }
 
-    private fun deleteLegacy(path: String): DeleteResult = try {
-        val node = File(legacyRoot(), path)
+    private fun deleteLegacy(path: String, root: File = legacyRoot()): DeleteResult = try {
+        val node = File(root, path)
         when {
             node.isFile -> if (node.delete()) DeleteResult.DELETED else DeleteResult.FAILED
             node.isDirectory -> if (node.deleteRecursively()) DeleteResult.DELETED else DeleteResult.FAILED

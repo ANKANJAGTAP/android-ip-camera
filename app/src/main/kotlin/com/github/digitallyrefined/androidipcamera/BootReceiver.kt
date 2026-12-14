@@ -28,7 +28,13 @@ import com.github.digitallyrefined.androidipcamera.helpers.LocaleFallback
  */
 class BootReceiver : BroadcastReceiver() {
 
-    override fun onReceive(context: Context, intent: Intent) {
+    override fun onReceive(rawContext: Context, intent: Intent) {
+        val context = PreUnlockCamera.storage(rawContext)
+        if (intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED) {
+            PreUnlockCamera.startAtLockedBoot(context)
+            return
+        }
+        if (BuildConfig.PRE_UNLOCK_PILOT && PreUnlockCamera.startedThisBoot && AppRunState.wasRunning(context)) return
         if (!isSupportedBootAction(intent.action)) {
             return
         }

@@ -1,5 +1,7 @@
 package com.github.digitallyrefined.androidipcamera.activities
 
+import com.github.digitallyrefined.androidipcamera.PreUnlockCamera
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
@@ -54,7 +56,7 @@ import java.net.NetworkInterface
 
 class MainActivity : AppCompatActivity() {
     override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(LocaleFallback.wrap(newBase))
+        super.attachBaseContext(LocaleFallback.wrap(PreUnlockCamera.storage(newBase)))
     }
 
     private lateinit var viewBinding: ActivityMainBinding
@@ -162,6 +164,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetTextI18n")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PreUnlockCamera.initializeDefaults(this)
 
         // Black window background so the system bar inset padding and the preview
         // surface never flash the light theme colour behind them.

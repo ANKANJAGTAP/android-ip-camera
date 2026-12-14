@@ -133,7 +133,14 @@ class LocalRecorder(
             relativePath = "$folder/$filename"
 
             try {
-                if (RecordingsHelper.customRoot(context) != null) {
+                val privateRoot = RecordingsHelper.privateRoot(context)
+                if (privateRoot != null) {
+                    val dir = File(privateRoot, folder)
+                    check(dir.isDirectory || dir.mkdirs()) { "Cannot create the private recordings folder" }
+                    val file = File(dir, filename)
+                    outputFile = file
+                    muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                } else if (RecordingsHelper.customRoot(context) != null) {
                     // User-chosen folder (SAF tree, possibly on an SD card)
                     val customFolder = RecordingsHelper.ensureCustomDirectory(context, folder)
                         ?: throw IllegalStateException("Failed to create recording folder in custom storage")

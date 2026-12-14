@@ -7,14 +7,17 @@ package com.github.digitallyrefined.androidipcamera.helpers
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
+import android.os.UserManager
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.edit
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.github.digitallyrefined.androidipcamera.BuildConfig
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -25,7 +28,15 @@ import javax.crypto.spec.GCMParameterSpec
 class SecureStorage(context: Context) {
 
     // minSdk 24 means AndroidX Security (API 23+) is always available.
-    private val encryptedPrefs = createEncryptedPreferences(context)
+    private val encryptedPrefs = createEncryptedPreferences(
+        if (BuildConfig.PRE_UNLOCK_PILOT && context.isDeviceProtectedStorage) {
+            object : ContextWrapper(context) {
+                override fun getApplicationContext(): Context = this
+            }
+        } else {
+            context
+        }
+    )
 
     companion object {
         private const val TAG = "SecureStorage"
@@ -56,6 +67,9 @@ class SecureStorage(context: Context) {
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
         } catch (e: Exception) {
+            // Failure during Direct Boot can be a temporary keystore restriction.
+            // Never discard a saved login or TLS key while the user is still locked.
+            if (BuildConfig.PRE_UNLOCK_PILOT || !context.getSystemService(UserManager::class.java).isUserUnlocked) throw e
             // Handle corrupted encrypted preferences from previous installations
             Log.w(TAG, "Failed to open encrypted preferences, attempting to clear corrupted data", e)
 

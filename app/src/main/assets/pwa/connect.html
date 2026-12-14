@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Connect to camera</title>
+  <link rel="stylesheet" href="/pwa/viewer.css">
+  <script src="/pwa/connect.js" defer></script>
+</head>
+<body class="bridge">
+  <main id="connect" class="sign-in">
+    <section>
+      <h1>Sign in to this camera</h1>
+      <p id="camera-host"></p>
+      <form id="sign-in">
+        <label>Camera username<input id="username" name="username" autocomplete="username" autocapitalize="off" required></label>
+        <label>Camera password<input id="password" name="password" type="password" autocomplete="current-password" required></label>
+        <p id="error" class="form-error" role="alert" hidden></p>
+        <button class="primary" type="submit">Connect camera</button>
+      </form>
+    </section>
+  </main>
+  <div id="camera-view" class="camera-view" hidden></div>
+</body>
+</html>

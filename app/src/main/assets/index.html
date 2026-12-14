@@ -4,13 +4,16 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#121212" />
+  <meta name="theme-color" content="#10171a" />
+  <meta name="referrer" content="no-referrer" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/pwa/icon-180.png" />
   <title data-i18n="app.title"></title>
   <script>
-    if (window.isSecureContext && 'serviceWorker' in navigator) {
+    const embeddedViewer = location.pathname.startsWith('/viewer-session/');
+    if (embeddedViewer) document.documentElement.classList.add('embedded-viewer');
+    if (!embeddedViewer && window.isSecureContext && 'serviceWorker' in navigator) {
       window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(error => {
         console.warn('Camera dashboard service worker registration failed:', error);
       }));
@@ -745,11 +748,12 @@
       display: none !important;
     }
   </style>
+  <link rel="stylesheet" href="/pwa/camera.css" />
 </head>
 
 <body>
   <div class='header'>
-    <h2 data-i18n="app.title"></h2>
+    <div class="camera-brand"><h2 data-i18n="app.title"></h2><a class="devices-link" href="/viewer/">Camera Viewer</a></div>
     <div class="header-actions">
       <button id='fitBtn' class='btn active' onclick='setView("fit")' data-i18n="header.fit"></button>
       <button id='origBtn' class='btn' onclick='setView("original")' data-i18n="header.original"></button>
@@ -1280,7 +1284,7 @@
               <div class="hint" style="margin:0 0 8px; font-size:12px; color:#ccc" data-i18n="stream.appLogHint"></div>
               <pre id="appLogText" class="app-log" role="log" aria-live="off"></pre>
               <div style="display:flex; gap:8px; align-items:center;">
-                <a id="appLogDownloadBtn" class="btn" href="/log" download="android-ip-camera-log.txt"
+                <a id="appLogDownloadBtn" class="btn" href="log" download="android-ip-camera-log.txt"
                   style="display:inline-block; text-decoration:none;" data-i18n="stream.appLogDownload"></a>
                 <span id="appLogStatus" class="hint" style="flex:1; font-size:12px; color:#ccc;"></span>
               </div>
@@ -1610,7 +1614,7 @@
               </div>
             </div>
 
-            <iframe id="recordingsFrame" class="recordings-frame" data-i18n-title="recordings.title" src="/files"></iframe>
+            <iframe id="recordingsFrame" class="recordings-frame" data-i18n-title="recordings.title" src="files"></iframe>
           </div>
         </div>
 
@@ -1845,7 +1849,7 @@
     const cropOverlayCanvas = getElById('cropOverlayCanvas');
     const avDelay = getElById('avDelay');
     const avDelayVal = getElById('avDelayVal');
-    const STREAM_SRC = '/video/mjpeg';
+    const STREAM_SRC = 'video/mjpeg';
     let videoDelayMs = 2500;
     let mjpegAbort = null;
     let mjpegRunning = false;
@@ -2604,7 +2608,7 @@
         // The response that proves the microphone is available is the one that
         // gets played, so there is no extra connection.
         const controller = new AbortController();
-        fetch('/audio', {
+        fetch('audio', {
           method: 'GET',
           cache: 'no-store',
           credentials: 'include',
@@ -2660,7 +2664,7 @@
         // Update local UI state immediately so the client reflects server-side
         // changes without needing to re-fetch /info.json.
         try { updateLocalLensSetting(param, val); } catch (_) { }
-        return fetch('/?' + encodeURIComponent(param) + '=' + encodeURIComponent(val) + '&ts=' + nextControlTs()).catch(() => { });
+        return fetch('?' + encodeURIComponent(param) + '=' + encodeURIComponent(val) + '&ts=' + nextControlTs()).catch(() => { });
       } catch (_) { /* swallow */ }
     }
 
@@ -4628,7 +4632,7 @@
         const cam = selectedCameraInfo();
         const id = cam ? cam.id : '';
         if (!id) return;
-        fetch('/?resetCamera=' + encodeURIComponent(id), { method: 'GET', credentials: 'include' })
+        fetch('?resetCamera=' + encodeURIComponent(id), { method: 'GET', credentials: 'include' })
           .then(() => {
             fetchDeviceInfo(true);
             setView("fit")
@@ -4836,7 +4840,6 @@
     // while the raw H.264/MJPEG streams remain rotating in the server's 90° steps for other clients.
     let rotate = 0;
     const h264Supported = ('VideoDecoder' in window) && ('EncodedVideoChunk' in window);
-    const baseUrl = () => location.protocol + '//' + location.host;
 
     function initStreamUi() {
       const h = getElById('modeH264Btn');
@@ -5052,7 +5055,7 @@
       }
       requestAnimationFrame(playLoop);
       let resp;
-      try { resp = await fetch(baseUrl() + '/video/h264', { signal: controller.signal }); } catch (_) { return; }
+      try { resp = await fetch('video/h264', { signal: controller.signal }); } catch (_) { return; }
       const reader = resp.body.getReader();
       let buf = new Uint8Array(0);
       try {
@@ -5387,7 +5390,7 @@
       const abortTimer = setTimeout(() => controller.abort(), APP_LOG_FETCH_TIMEOUT_MS);
       try {
         const isFullRead = appLogSessionId === null;
-        const url = isFullRead ? '/log' : `/log?after=${appLogLastSequence}`;
+        const url = isFullRead ? 'log' : `log?after=${appLogLastSequence}`;
         const response = await fetch(url, { cache: 'no-store', credentials: 'include', signal: controller.signal });
         if (!response.ok) {
           statusElement.textContent = t('stream.appLogLoadFailed', { status: response.status });
@@ -5892,7 +5895,7 @@
       // A full apply requested while another fetch runs is honoured when that fetch resolves.
       if (applySettings) deviceInfoFullApplyAt = 1;
       if (deviceInfoFetchPromise) return deviceInfoFetchPromise;
-      deviceInfoFetchPromise = fetch('/info.json', { cache: 'no-store', credentials: 'include' })
+      deviceInfoFetchPromise = fetch('info.json', { cache: 'no-store', credentials: 'include' })
         .then(res => res.json())
         .then(data => {
           latestDeviceInfo = data;
@@ -6017,7 +6020,7 @@
       try {
         dir = new URL(frame.contentWindow.location.href).searchParams.get('dir') || '';
       } catch (_) { }
-      frame.src = '/files?dir=' + encodeURIComponent(dir) + '&ts=' + Date.now();
+      frame.src = 'files?dir=' + encodeURIComponent(dir) + '&ts=' + Date.now();
     }
 
     function showRecordings() {
@@ -6034,7 +6037,7 @@
         return;
       }
       const wasRecording = isRecording;
-      const url = wasRecording ? '/record/stop' : '/record/start';
+      const url = wasRecording ? 'record/stop' : 'record/start';
       fetch(url, { method: 'POST' })
         .then(r => r.json())
         .then(data => {
@@ -6076,10 +6079,10 @@
             clearInterval(snapTimerId);
             snapTimerId = null;
             if (snapWin) {
-              try { snapWin.location.href = '/video/snapshot'; } catch (_) { window.open('/video/snapshot', '_blank'); }
+              try { snapWin.location.href = new URL('video/snapshot', location.href).href; } catch (_) { window.open('video/snapshot', '_blank'); }
               snapWin = null;
             } else {
-              window.open('/video/snapshot', '_blank');
+              window.open('video/snapshot', '_blank');
             }
             resetSnapButton();
           } else {
@@ -6087,7 +6090,7 @@
           }
         }, 1000);
       } else {
-        window.open('/video/snapshot', '_blank');
+        window.open('video/snapshot', '_blank');
       }
     }
 
@@ -6233,7 +6236,7 @@
 
     async function sendPacket(packet) {
       try {
-        const res = await fetch('/audio/upload', {
+        const res = await fetch('audio/upload', {
           method: 'POST',
           body: packet,
           credentials: 'include'

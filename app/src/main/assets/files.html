@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
   <head>
+    <meta name="referrer" content="no-referrer">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Recordings</title>
@@ -196,7 +197,7 @@
       }
 
       function fileUrl(path) {
-        return '/files/' + path.split('/').map(encodeURIComponent).join('/');
+        return 'files/' + path.split('/').map(encodeURIComponent).join('/');
       }
 
       function downloadFile(path, name) {
@@ -270,7 +271,7 @@
         const target = dir || '';
         setStatus('Loading...');
         try {
-          const res = await fetch('/files.json?dir=' + encodeURIComponent(target));
+          const res = await fetch('files.json?dir=' + encodeURIComponent(target));
           if (!res.ok)
             throw new Error('HTTP ' + res.status);
           const data = await res.json();

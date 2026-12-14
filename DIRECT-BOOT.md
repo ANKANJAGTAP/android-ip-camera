@@ -71,10 +71,17 @@ The dashboard shows a warning if the camera loses charger power, including a low
 at 20% or less. The alert is shown inside the open dashboard. Installing the dashboard doesn't
 send notifications when it is closed.
 
-Open the camera's HTTPS link in Safari on iPhone, then use **Share → Add to Home Screen** and
-turn on **Open as Web App** if Safari presents that option. In Chrome on Android, use its menu
-and select **Install app** or **Add to Home screen**. The live dashboard, audio and recordings
-need a connection to the camera. The app serves only public installation assets without a login.
+Open **Camera Viewer** from the dashboard header, or go to `/viewer/` on any of your
+cameras. Add each camera's HTTPS address and a name once. Select its name to switch feeds.
+Only the selected camera plays in the viewer. Give each camera its own name and login. The
+viewer stores the device names and addresses in the current browser. Camera login is handled
+by each device, with an expiring session for the current viewer launch.
+
+On iPhone or iPad, open the viewer in Safari and use **Share → Add to Home Screen → Open as Web App**.
+In Chrome on Android, use **Install app** or **Add to Home screen**. Chrome and Edge on desktop can
+install it from their browser menu. Install once from the same camera address you normally use
+to open the viewer. The device list and installation screen can load offline after the first visit.
+Live video, audio and recordings require a connection to the selected camera.
 
 ## Light-based torch
 

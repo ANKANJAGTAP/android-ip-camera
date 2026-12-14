@@ -292,6 +292,7 @@ class StreamingServerHelper(
 
     /** GET /files, GET|DELETE /files/<filename> — see [FileManager]. */
     private val fileManager = FileManager(context, onLog)
+    private val viewerSessions = ViewerSessions()
 
     fun getClients(): List<Client> = clients.toList()
     fun getH264Clients(): List<Client> = h264Clients.toList()
@@ -412,6 +413,7 @@ class StreamingServerHelper(
         serverSocket?.let { !it.isClosed } == true && serverJob?.isActive == true
 
     fun stopServer() {
+        viewerSessions.clear()
         synchronized(this) {
             keepRunning = false
             watchdogJob?.cancel()
@@ -699,10 +701,30 @@ class StreamingServerHelper(
             val requestParts = requestLine.split(" ")
             if (requestParts.size < 2) return
             val httpMethod = requestParts[0].uppercase(Locale.US)
-            val uri = requestParts[1]
+            val suppliedUri = requestParts[1]
+            val viewerRoute = viewerRoute(suppliedUri)
+            if (suppliedUri.startsWith(VIEWER_SESSION_PREFIX) && viewerRoute == null) {
+                writeFixedResponse(writer, outputStream, "404 Not Found", null, ByteArray(0))
+                return
+            }
+            val uri = viewerRoute?.uri ?: suppliedUri
             val path = uri.substringBefore('?')
+            val creatingViewerSession = path == "/pwa/session" && httpMethod == "POST" && viewerRoute == null
 
-            pwaAsset(httpMethod, path)?.let { asset ->
+            if (viewerRoute == null && path == "/pwa/connect" && httpMethod == "GET") {
+                val viewer = viewerOrigin(parseQueryParams(uri)["parent"])
+                if (viewer == null) {
+                    writeFixedResponse(writer, outputStream, "400 Bad Request", "text/plain", "Invalid viewer address.")
+                } else {
+                    val html = context.assets.open("pwa/connect.html").bufferedReader().use { it.readText() }
+                    writeFixedResponse(writer, outputStream, "200 OK", "text/html; charset=utf-8", html,
+                        viewerFrameHeaders(viewer))
+                }
+                return
+            }
+
+            val assetRequest = if (viewerRoute == null) pwaAsset(httpMethod, path) else null
+            assetRequest?.let { asset ->
                 val body = context.assets.open(asset.name).use { it.readBytes() }
                 writeFixedResponse(writer, outputStream, "200 OK", asset.contentType, body,
                     "Cache-Control: ${asset.cacheControl}\r\nX-Content-Type-Options: nosniff\r\n")
@@ -779,7 +801,16 @@ class StreamingServerHelper(
                 name.equals("Authorization", ignoreCase = true) && value.startsWith("Basic ", ignoreCase = true)
             }
 
-            var isViewOnly = false
+            val adminCredentials = if (enableAuth && username != null && password != null) "$username:$password" else null
+            val viewOnlyCredentials = if (!viewOnlyUsername.isNullOrEmpty() && !viewOnlyPassword.isNullOrEmpty()) {
+                "$viewOnlyUsername:$viewOnlyPassword".takeUnless { it == adminCredentials }
+            } else null
+            val viewerGrant = viewerRoute?.let { viewerSessions.grant(it.token, adminCredentials, viewOnlyCredentials) }
+            if (viewerRoute != null && viewerGrant == null) {
+                writeFixedResponse(writer, outputStream, "401 Unauthorized", "text/plain", "Camera session expired.")
+                return
+            }
+            var isViewOnly = viewerGrant?.viewOnly ?: false
 
             // Rejects a wrong or malformed login. Repeated failures from one address are slowed
             // down instead of answered with 429: behind OpenTunnel every visitor shares the
@@ -792,20 +823,20 @@ class StreamingServerHelper(
                 writeFixedResponse(
                     writer, outputStream, "401 Unauthorized", "text/plain",
                     "Unauthorized. Check username and password in the app settings.\r\n",
-                    AUTH_CHALLENGE_HEADER
+                    if (creatingViewerSession) "" else AUTH_CHALLENGE_HEADER
                 )
                 socket.close()
                 if (!blocked) onLog("SECURITY: Failed authentication attempt from $clientIp$detail")
             }
 
-            if (enableAuth) {
+            if (enableAuth && viewerGrant == null) {
                 if (authHeaderPair == null) {
                     // No password was tried, so there is nothing to throttle: always send the
                     // login challenge so the browser shows its prompt.
                     writeFixedResponse(
                         writer, outputStream, "401 Unauthorized", "text/plain",
                         "Unauthorized. Check username and password in the app settings.\r\n",
-                        AUTH_CHALLENGE_HEADER
+                        if (creatingViewerSession) "" else AUTH_CHALLENGE_HEADER
                     )
                     socket.close()
                     return
@@ -822,18 +853,6 @@ class StreamingServerHelper(
                     return
                 }
 
-                val adminCredentials = "$username:$password"
-                // A view-only login may read the stream but never change shared server state.
-                // Require a complete, valid pair and never treat the admin pair as view-only.
-                val viewOnlyCredentials = if (
-                    viewOnlyUsername != null && viewOnlyUsername.isNotEmpty() &&
-                    viewOnlyPassword != null && viewOnlyPassword.isNotEmpty()
-                ) {
-                    "$viewOnlyUsername:$viewOnlyPassword"
-                } else {
-                    null
-                }
-
                 if (providedAuth == adminCredentials) {
                     isViewOnly = false
                 } else if (
@@ -846,6 +865,28 @@ class StreamingServerHelper(
                     rejectCredentials("")
                     return
                 }
+            }
+
+            if (creatingViewerSession) {
+                val viewer = viewerOrigin(headers.firstOrNull {
+                    it.substringBefore(':').equals("X-Camera-Viewer", ignoreCase = true)
+                }?.substringAfter(':')?.trim())
+                val credentials = if (isViewOnly) viewOnlyCredentials else adminCredentials
+                if (viewer == null || credentials == null) {
+                    writeFixedResponse(writer, outputStream, "403 Forbidden", "text/plain",
+                        "Camera sign-in is required to use the viewer.")
+                } else {
+                    val token = viewerSessions.create(viewer, isViewOnly, credentials)
+                    writeFixedResponse(writer, outputStream, "200 OK", "application/json",
+                        JSONObject().put("path", "$VIEWER_SESSION_PREFIX$token/").toString(),
+                        "Cache-Control: no-store\r\n")
+                }
+                return
+            }
+
+            if (viewerGrant != null && path == "/pwa/check" && httpMethod == "GET") {
+                writeFixedResponse(writer, outputStream, "200 OK", "text/plain", "OK", "Cache-Control: no-store\r\n")
+                return
             }
 
             // Reject view-only callers before the route handlers: even a read-looking query on
@@ -879,7 +920,9 @@ class StreamingServerHelper(
                     htmlResponse
                 }
 
-                writeFixedResponse(writer, outputStream, "200 OK", "text/html; charset=utf-8", page)
+                val ancestors = viewerGrant?.let { "'self' ${it.viewer}" } ?: "'self'"
+                writeFixedResponse(writer, outputStream, "200 OK", "text/html; charset=utf-8", page,
+                    viewerFrameHeaders(ancestors))
                 try { socket.close() } catch (_: Exception) {}
                 return
             }

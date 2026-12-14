@@ -1,0 +1,229 @@
+'use strict';
+
+const el = id => document.getElementById(id);
+const storageKey = 'ip-camera-viewer-devices-v1';
+const maxDevices = 12;
+const connections = new Map();
+const states = {
+  loading: 'Connecting',
+  signin: 'Sign-in required',
+  online: 'Connected',
+  offline: 'Unavailable',
+};
+
+function cameraOrigin(value) {
+  try {
+    const url = new URL(value.trim());
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) ||
+        url.username || url.password || url.origin.length > 255) return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+function validateDevices(items) {
+  const devices = [];
+  if (!Array.isArray(items)) return devices;
+  for (const item of items.slice(0, maxDevices)) {
+    if (typeof item?.name !== 'string' || typeof item.origin !== 'string') continue;
+    const origin = cameraOrigin(item.origin);
+    const name = item.name.trim().slice(0, 48);
+    if (name && origin && !devices.some(device => device.origin === origin)) devices.push({ name, origin });
+  }
+  return devices;
+}
+
+let saved;
+try { saved = JSON.parse(localStorage.getItem(storageKey)); } catch { saved = null; }
+let devices = validateDevices(saved?.devices);
+let selected = devices.some(device => device.origin === saved?.selected) ? saved.selected : devices[0]?.origin;
+let editing = null;
+let installPrompt = null;
+
+function save() {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify({ devices, selected }));
+  } catch {
+    // Devices still work for this launch if the browser disallows persistent storage.
+  }
+}
+
+function importDevices() {
+  const parameter = new URLSearchParams(location.hash.slice(1)).get('devices');
+  if (!parameter || parameter.length > 4000) return;
+  try {
+    for (const device of validateDevices(JSON.parse(parameter))) {
+      if (devices.length < maxDevices && !devices.some(saved => saved.origin === device.origin)) devices.push(device);
+    }
+    selected ||= devices[0]?.origin;
+    save();
+    history.replaceState(null, '', location.pathname);
+  } catch {
+    // Ignore malformed setup links.
+  }
+}
+
+function tell(connection, active) {
+  connection.frame.contentWindow?.postMessage({ type: 'viewer-active', active }, connection.origin);
+}
+
+function setState(connection, state) {
+  clearTimeout(connection.timeout);
+  connection.state = state;
+  const button = [...el('devices').children].find(node => node.dataset.origin === connection.origin);
+  if (button) button.dataset.state = state;
+  if (connection.origin === selected) showState(connection);
+}
+
+function showState(connection) {
+  el('status').dataset.state = connection.state;
+  el('status').textContent = states[connection.state];
+  const offline = connection.state === 'offline';
+  el('retry').hidden = !offline;
+  el('unavailable').hidden = !offline;
+  el('frames').hidden = offline;
+}
+
+function connect(device) {
+  const origin = device.origin;
+  const frame = document.createElement('iframe');
+  frame.title = device.name + ' camera';
+  frame.referrerPolicy = 'no-referrer';
+  frame.allow = 'autoplay ' + origin + '; microphone ' + origin + '; fullscreen ' + origin;
+  frame.allowFullscreen = true;
+  frame.src = origin + '/pwa/connect?parent=' + encodeURIComponent(location.origin);
+  const connection = { origin, frame, state: 'loading', timeout: null };
+  connection.timeout = setTimeout(() => setState(connection, 'offline'), 12000);
+  connections.set(origin, connection);
+  el('frames').append(frame);
+  return connection;
+}
+
+function disconnect(origin) {
+  const connection = connections.get(origin);
+  if (!connection) return;
+  clearTimeout(connection.timeout);
+  connection.frame.remove();
+  connections.delete(origin);
+}
+
+function render() {
+  const list = el('devices');
+  list.replaceChildren();
+  for (const device of devices) {
+    const button = document.createElement('button');
+    const text = document.createElement('span');
+    button.className = 'device';
+    button.type = 'button';
+    button.dataset.origin = device.origin;
+    button.dataset.state = connections.get(device.origin)?.state || '';
+    button.setAttribute('aria-pressed', String(device.origin === selected));
+    text.textContent = device.name;
+    button.append(text);
+    button.addEventListener('click', () => {
+      if (selected === device.origin) return;
+      selected = device.origin;
+      save();
+      render();
+      [...list.children].find(item => item.dataset.origin === selected)?.focus();
+    });
+    list.append(button);
+  }
+
+  for (const connection of connections.values()) {
+    const active = connection.origin === selected;
+    connection.frame.hidden = !active;
+    tell(connection, active);
+  }
+
+  const device = devices.find(item => item.origin === selected);
+  el('empty').hidden = !!device;
+  el('selection').hidden = !device;
+  if (!device) return;
+  el('name').textContent = device.name;
+  el('direct').href = device.origin + '/';
+  const connection = connections.get(device.origin) || connect(device);
+  connection.frame.title = device.name + ' camera';
+  showState(connection);
+}
+
+window.addEventListener('message', event => {
+  const connection = connections.get(event.origin);
+  if (!connection || event.source !== connection.frame.contentWindow) return;
+  if (event.data?.type === 'camera-ready') {
+    tell(connection, connection.origin === selected);
+  } else if (event.data?.type === 'camera-state' && Object.hasOwn(states, event.data.state)) {
+    setState(connection, event.data.state);
+  }
+});
+
+function editDevice(origin, useLocal = false) {
+  const device = devices.find(item => item.origin === origin);
+  editing = device?.origin || null;
+  el('device-heading').textContent = device ? 'Manage device' : 'Add device';
+  el('device-name').value = device?.name || (useLocal ? 'This camera' : '');
+  el('device-url').value = device?.origin || (useLocal ? location.origin : '');
+  el('remove').hidden = !device;
+  el('device-error').hidden = true;
+  el('device-dialog').showModal();
+  el('device-name').focus();
+}
+
+function formError(text) {
+  el('device-error').textContent = text;
+  el('device-error').hidden = false;
+}
+
+el('device-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const origin = cameraOrigin(el('device-url').value);
+  const name = el('device-name').value.trim();
+  if (!name || !origin) return formError('Enter a device name and a valid HTTPS camera address.');
+  if (devices.some(device => device.origin === origin && device.origin !== editing)) {
+    return formError('This camera is already on your device list.');
+  }
+  if (!editing && devices.length >= maxDevices) return formError('Remove a device before adding another.');
+  if (editing) {
+    devices = devices.map(device => device.origin === editing ? { name, origin } : device);
+    if (origin !== editing) disconnect(editing);
+  } else {
+    devices.push({ name, origin });
+  }
+  selected = origin;
+  save();
+  el('device-dialog').close();
+  render();
+});
+
+el('remove').addEventListener('click', () => {
+  if (!editing) return;
+  devices = devices.filter(device => device.origin !== editing);
+  disconnect(editing);
+  if (selected === editing) selected = devices[0]?.origin;
+  save();
+  el('device-dialog').close();
+  render();
+});
+
+el('add').addEventListener('click', () => editDevice(null));
+el('first').addEventListener('click', () => editDevice(null, true));
+el('edit').addEventListener('click', () => editDevice(selected));
+el('cancel').addEventListener('click', () => el('device-dialog').close());
+el('retry').addEventListener('click', () => { disconnect(selected); render(); });
+window.addEventListener('beforeinstallprompt', event => { event.preventDefault(); installPrompt = event; });
+window.addEventListener('appinstalled', () => { el('install').hidden = true; });
+el('install').hidden = matchMedia('(display-mode: standalone)').matches || !!navigator.standalone;
+el('install').addEventListener('click', async () => {
+  if (!installPrompt) {
+    el('install-dialog').showModal();
+    return;
+  }
+  const prompt = installPrompt;
+  installPrompt = null;
+  await prompt.prompt();
+});
+if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
+importDevices();
+render();

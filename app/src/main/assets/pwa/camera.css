@@ -1,0 +1,29 @@
+:root { color-scheme: dark; }
+body { background: #10171a; color: #f0f6f6; font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif; }
+.header { background: #151f23; border-bottom-color: #304147; gap: 12px; }
+.camera-brand { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.devices-link, .header-actions .support-link { color: #8ce3ce; }
+.devices-link { font-weight: 680; padding: 8px 0; }
+.stream-container { background: #080d0f; }
+.controls-panel { background: #172125; border-color: #304147; scrollbar-color: #486269 #172125; }
+.tabs { background: #172125; }
+.tabs button.active, .tabs button[aria-selected="true"] { color: #b5f4e4; border-bottom-color: #8ce3ce; }
+button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible {
+  outline: 2px solid #8ce3ce;
+  outline-offset: 2px;
+}
+.status-overlay { border-color: #476069; background: #152127e3; }
+.locked, .controls-panel .field-hint { color: #a8bbbf; }
+.embedded-viewer .header { order: 0; padding: 6px 12px; min-height: 49px; }
+.embedded-viewer .camera-brand, .embedded-viewer #supportBtn, .embedded-viewer .docs-link, .embedded-viewer .version-link { display: none; }
+.embedded-viewer .header-actions { margin-inline-start: auto; }
+.embedded-viewer .header-actions .btn { min-height: 34px; }
+@media (max-width: 900px) {
+  .embedded-viewer .header { padding-top: 6px; }
+  .controls-panel .tabs button { min-height: 44px; }
+  #flashBtn, #muteBtn, #pttBtn, #recordToggleBtn, #snapBtn, #sirenBtn { min-height: 44px; }
+}
+@media (max-width: 520px) {
+  .header-actions .btn { min-height: 40px; }
+  .embedded-viewer .header-actions .btn { min-height: 36px; }
+}

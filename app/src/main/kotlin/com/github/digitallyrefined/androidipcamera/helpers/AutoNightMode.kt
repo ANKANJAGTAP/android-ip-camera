@@ -12,6 +12,7 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
 import android.text.format.DateFormat
 import android.util.Log
@@ -330,7 +331,7 @@ object AutoNightMode {
 
     /** True when the phone exposes an ambient-light sensor for LUX automation. */
     fun hasLightSensor(context: Context): Boolean = try {
-        sensorManager(context)?.getDefaultSensor(Sensor.TYPE_LIGHT) != null
+        sensorManager(context)?.let(::lightSensors)?.isNotEmpty() == true
     } catch (_: Exception) {
         false
     }
@@ -349,17 +350,13 @@ object AutoNightMode {
     fun currentLux(context: Context): Float? {
         if (!modeIncludesLux(mode(context))) return null
         startLuxMonitor(context)
-        cachedLux?.let { return it }
-        // Some sensors do not emit their initial value on registration. Pay one short blocking read
-        // the first time the web UI asks, then serve the cached listener value from then on.
-        return readLux(context, 500L)?.also { cachedLux = it }
+        return cachedLux
     }
 
     @Synchronized
     private fun startLuxMonitor(context: Context) {
         if (luxListener != null) return
         val manager = sensorManager(context) ?: return
-        val sensor = try { manager.getDefaultSensor(Sensor.TYPE_LIGHT) } catch (_: Exception) { null } ?: return
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
                 val lux = event.values.firstOrNull() ?: return
@@ -369,11 +366,27 @@ object AutoNightMode {
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
         }
         try {
-            manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
-            luxManager = manager
-            luxListener = listener
+            if (registerLuxListener(manager, listener)) {
+                luxManager = manager
+                luxListener = listener
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Unable to monitor the light sensor: ${e.message}")
+        }
+    }
+
+    // Prefer the wake-up variant to observe real light changes while a mounted phone sleeps.
+    // Some vendors advertise a wake-up sensor whose listener cannot be registered.
+    private fun lightSensors(manager: SensorManager): List<Sensor> = listOfNotNull(
+        manager.getDefaultSensor(Sensor.TYPE_LIGHT, true),
+        manager.getDefaultSensor(Sensor.TYPE_LIGHT),
+    ).distinct()
+
+    private fun registerLuxListener(manager: SensorManager, listener: SensorEventListener): Boolean {
+        val handler = Handler(Looper.getMainLooper())
+        return lightSensors(manager).any { sensor ->
+            runCatching { manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL, handler) }
+                .getOrDefault(false)
         }
     }
 
@@ -394,10 +407,8 @@ object AutoNightMode {
      * Read the current ambient light level from the phone's light sensor. Blocks for at most
      * [timeoutMs] waiting for the first event, so call it from a background thread.
      */
-    @Synchronized
     fun readLux(context: Context, timeoutMs: Long = 2_000L): Float? {
         val manager = sensorManager(context) ?: return null
-        val sensor = try { manager.getDefaultSensor(Sensor.TYPE_LIGHT) } catch (_: Exception) { null } ?: return null
         val latch = CountDownLatch(1)
         val result = arrayOfNulls<Float>(1)
         val listener = object : SensorEventListener {
@@ -412,9 +423,8 @@ object AutoNightMode {
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
         }
         return try {
-            manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
-            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-            result[0]
+            if (!registerLuxListener(manager, listener)) return null
+            if (latch.await(timeoutMs, TimeUnit.MILLISECONDS)) result[0] else null
         } catch (e: Exception) {
             Log.w(TAG, "Unable to read the light sensor: ${e.message}")
             null

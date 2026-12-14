@@ -6,6 +6,12 @@ import java.security.SecureRandom
 
 internal const val VIEWER_SESSION_PREFIX = "/viewer-session/"
 private val viewerToken = Regex("[0-9a-f]{64}")
+private val viewerRandom = SecureRandom()
+
+internal fun isViewerToken(token: String): Boolean = token.matches(viewerToken)
+
+internal fun newViewerToken(): String = ByteArray(32).also(viewerRandom::nextBytes)
+    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
 internal data class ViewerRoute(val token: String, val uri: String)
 
@@ -15,7 +21,7 @@ internal fun viewerRoute(uri: String): ViewerRoute? {
     val separator = remainder.indexOf('/')
     if (separator != 64) return null
     val token = remainder.substring(0, separator)
-    if (!token.matches(viewerToken)) return null
+    if (!isViewerToken(token)) return null
     return ViewerRoute(token, remainder.substring(separator))
 }
 
@@ -39,7 +45,6 @@ internal class ViewerSessions(private val clock: () -> Long = android.os.SystemC
     data class Grant(val viewer: String, val viewOnly: Boolean)
     private data class Entry(val grant: Grant, val fingerprint: ByteArray, val created: Long, var used: Long)
 
-    private val random = SecureRandom()
     private val sessions = LinkedHashMap<String, Entry>(16, 0.75f, true)
 
     @Synchronized
@@ -47,8 +52,7 @@ internal class ViewerSessions(private val clock: () -> Long = android.os.SystemC
         val now = clock()
         sessions.values.removeAll { expired(it, now) }
         if (sessions.size >= 32) sessions.remove(sessions.keys.first())
-        val bytes = ByteArray(32).also(random::nextBytes)
-        val token = bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val token = newViewerToken()
         sessions[token] = Entry(Grant(viewer, viewOnly), fingerprint(credentials), now, now)
         return token
     }
@@ -66,6 +70,9 @@ internal class ViewerSessions(private val clock: () -> Long = android.os.SystemC
         entry.used = now
         return entry.grant
     }
+
+    @Synchronized
+    fun revoke(token: String) { sessions.remove(token) }
 
     @Synchronized
     fun clear() = sessions.clear()

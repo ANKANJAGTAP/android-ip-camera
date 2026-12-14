@@ -39,7 +39,9 @@ a.secondary { display: inline-flex; align-items: center; text-decoration: none; 
   display: flex;
   flex-direction: column;
   min-height: 100vh;
+  height: 100vh;
   height: 100dvh;
+  overflow: hidden;
   padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
 }
 .viewer-header, .device-bar {
@@ -104,9 +106,20 @@ h1 { font-size: clamp(19px, 3.3vw, 23px); line-height: 1.15; font-weight: 720; l
 .status { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .status[data-state="online"] { color: var(--accent); }
 .status[data-state="offline"] { color: var(--warning); }
-.frames, .camera-view { position: relative; flex: 1; min-height: 0; }
-.frames iframe, .camera-view iframe { width: 100%; height: 100%; border: 0; display: block; }
-.frames iframe { position: absolute; inset: 0; }
+.frames { position: relative; flex: 1; min-width: 0; min-height: 0; }
+.camera-view { position: absolute; inset: 0; overflow: hidden; }
+.frames > iframe, .camera-view > iframe {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  margin: 0;
+  border: 0;
+}
 .empty { display: grid; place-content: center; justify-items: center; gap: 13px; padding: 24px; text-align: center; }
 .empty img { border-radius: 18px; }
 .empty p, .sign-in p, dd { color: var(--muted); }
@@ -138,10 +151,13 @@ input {
 .form-error, .sign-in .form-error { color: var(--danger); }
 dt { font-weight: 700; margin-top: 12px; }
 dd { margin: 3px 0 0; }
-.bridge { display: flex; flex-direction: column; height: 100dvh; min-height: 200px; }
+.bridge-document, .bridge { width: 100%; height: 100%; min-height: 0; overflow: hidden; }
+.bridge { position: relative; display: flex; flex-direction: column; }
 .sign-in { flex: 1; display: grid; place-items: start center; overflow: auto; padding: clamp(18px, 6vh, 55px) 18px; }
 .sign-in section { width: min(100%, 420px); border: 1px solid var(--edge); border-radius: 14px; padding: 22px; background: var(--panel); }
 .sign-in p { margin-top: 5px; overflow-wrap: anywhere; }
+.sign-in .remember { display: flex; align-items: center; gap: 9px; font-weight: 500; }
+.remember input { width: 19px; height: 19px; min-height: 0; accent-color: var(--accent); }
 .sign-in .primary { margin-top: 8px; width: 100%; }
 @media (max-width: 640px) {
   .viewer-header, .device-bar { padding-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right)); }

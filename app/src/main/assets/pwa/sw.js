@@ -1,6 +1,6 @@
 // Cache just the app shell. Camera pages, credentials, sessions and recordings
 // always use the network.
-const shellCache = 'camera-viewer-shell-v1';
+const shellCache = 'camera-viewer-shell-v2';
 const shellPaths = new Set([
   '/viewer/', '/pwa/viewer.css', '/pwa/viewer.js',
   '/pwa/icon-180.png', '/pwa/icon-192.png', '/pwa/icon-512.png',

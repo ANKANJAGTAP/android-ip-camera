@@ -74,8 +74,10 @@ send notifications when it is closed.
 Open **Camera Viewer** from the dashboard header, or go to `/viewer/` on any of your
 cameras. Add each camera's HTTPS address and a name once. Select its name to switch feeds.
 Only the selected camera plays in the viewer. Give each camera its own name and login. The
-viewer stores the device names and addresses in the current browser. Camera login is handled
-by each device, with an expiring session for the current viewer launch.
+viewer stores device names and addresses in the current browser. On your own viewer, use
+**Keep me signed in on this device** once per camera. The viewer remembers a revocable login
+token, while the camera retains the password. It expires after 30 days of inactivity or when
+the camera password changes. Use **Manage device → Sign out** on a shared viewer.
 
 On iPhone or iPad, open the viewer in Safari and use **Share → Add to Home Screen → Open as Web App**.
 In Chrome on Android, use **Install app** or **Add to Home screen**. Chrome and Edge on desktop can

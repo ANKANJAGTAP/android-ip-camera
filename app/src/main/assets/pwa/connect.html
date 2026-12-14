@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="bridge-document">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -16,6 +16,7 @@
       <form id="sign-in">
         <label>Camera username<input id="username" name="username" autocomplete="username" autocapitalize="off" required></label>
         <label>Camera password<input id="password" name="password" type="password" autocomplete="current-password" required></label>
+        <label class="remember"><input id="remember" type="checkbox" checked> Keep me signed in on this device</label>
         <p id="error" class="form-error" role="alert" hidden></p>
         <button class="primary" type="submit">Connect camera</button>
       </form>

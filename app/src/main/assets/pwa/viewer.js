@@ -3,6 +3,9 @@
 const el = id => document.getElementById(id);
 const storageKey = 'ip-camera-viewer-devices-v1';
 const maxDevices = 12;
+const rememberedKey = 'ip-camera-viewer-logins-v1';
+const remembered = new Map();
+const validToken = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const connections = new Map();
 const states = {
   loading: 'Connecting',
@@ -42,6 +45,21 @@ let selected = devices.some(device => device.origin === saved?.selected) ? saved
 let editing = null;
 let installPrompt = null;
 
+try {
+  const savedLogins = JSON.parse(localStorage.getItem(rememberedKey));
+  for (const device of devices) {
+    if (validToken(savedLogins?.[device.origin])) remembered.set(device.origin, savedLogins[device.origin]);
+  }
+} catch { /* Browser storage can be unavailable. */ }
+
+function storeLogin(origin, token) {
+  if (validToken(token)) remembered.set(origin, token);
+  else remembered.delete(origin);
+  try {
+    localStorage.setItem(rememberedKey, JSON.stringify(Object.fromEntries(remembered)));
+  } catch { /* Keep the sign-in for this launch. */ }
+}
+
 function save() {
   try {
     localStorage.setItem(storageKey, JSON.stringify({ devices, selected }));
@@ -66,7 +84,11 @@ function importDevices() {
 }
 
 function tell(connection, active) {
-  connection.frame.contentWindow?.postMessage({ type: 'viewer-active', active }, connection.origin);
+  connection.frame.contentWindow?.postMessage({
+    type: 'viewer-active',
+    active,
+    remembered: active ? remembered.get(connection.origin) : undefined,
+  }, connection.origin);
 }
 
 function setState(connection, state) {
@@ -154,6 +176,8 @@ window.addEventListener('message', event => {
   if (!connection || event.source !== connection.frame.contentWindow) return;
   if (event.data?.type === 'camera-ready') {
     tell(connection, connection.origin === selected);
+  } else if (event.data?.type === 'camera-remembered') {
+    storeLogin(connection.origin, event.data.token);
   } else if (event.data?.type === 'camera-state' && Object.hasOwn(states, event.data.state)) {
     setState(connection, event.data.state);
   }
@@ -166,6 +190,7 @@ function editDevice(origin, useLocal = false) {
   el('device-name').value = device?.name || (useLocal ? 'This camera' : '');
   el('device-url').value = device?.origin || (useLocal ? location.origin : '');
   el('remove').hidden = !device;
+  el('sign-out').hidden = !device || (!remembered.has(device.origin) && connections.get(device.origin)?.state !== 'online');
   el('device-error').hidden = true;
   el('device-dialog').showModal();
   el('device-name').focus();
@@ -187,7 +212,10 @@ el('device-form').addEventListener('submit', event => {
   if (!editing && devices.length >= maxDevices) return formError('Remove a device before adding another.');
   if (editing) {
     devices = devices.map(device => device.origin === editing ? { name, origin } : device);
-    if (origin !== editing) disconnect(editing);
+    if (origin !== editing) {
+      storeLogin(editing, null);
+      disconnect(editing);
+    }
   } else {
     devices.push({ name, origin });
   }
@@ -197,9 +225,18 @@ el('device-form').addEventListener('submit', event => {
   render();
 });
 
+el('sign-out').addEventListener('click', () => {
+  const connection = connections.get(editing);
+  const token = remembered.get(editing);
+  storeLogin(editing, null);
+  connection?.frame.contentWindow?.postMessage({ type: 'viewer-signout', remembered: token }, editing);
+  el('device-dialog').close();
+});
+
 el('remove').addEventListener('click', () => {
   if (!editing) return;
   devices = devices.filter(device => device.origin !== editing);
+  storeLogin(editing, null);
   disconnect(editing);
   if (selected === editing) selected = devices[0]?.origin;
   save();

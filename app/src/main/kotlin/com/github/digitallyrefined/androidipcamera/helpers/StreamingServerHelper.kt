@@ -293,6 +293,7 @@ class StreamingServerHelper(
     /** GET /files, GET|DELETE /files/<filename> — see [FileManager]. */
     private val fileManager = FileManager(context, onLog)
     private val viewerSessions = ViewerSessions()
+    private val rememberedLogins = ViewerRememberedLogins(context)
 
     fun getClients(): List<Client> = clients.toList()
     fun getH264Clients(): List<Client> = h264Clients.toList()
@@ -710,6 +711,7 @@ class StreamingServerHelper(
             val uri = viewerRoute?.uri ?: suppliedUri
             val path = uri.substringBefore('?')
             val creatingViewerSession = path == "/pwa/session" && httpMethod == "POST" && viewerRoute == null
+            val closingViewerSession = path == "/pwa/logout" && httpMethod == "POST" && viewerRoute == null
 
             if (viewerRoute == null && path == "/pwa/connect" && httpMethod == "GET") {
                 val viewer = viewerOrigin(parseQueryParams(uri)["parent"])
@@ -812,6 +814,39 @@ class StreamingServerHelper(
             }
             var isViewOnly = viewerGrant?.viewOnly ?: false
 
+            fun header(name: String): String? = headers.firstOrNull {
+                it.substringBefore(':').equals(name, ignoreCase = true)
+            }?.substringAfter(':')?.trim()
+
+            fun sendViewerSession(viewer: String, viewOnly: Boolean, credentials: String, remember: Boolean) {
+                val token = viewerSessions.create(viewer, viewOnly, credentials)
+                val result = JSONObject().put("path", "$VIEWER_SESSION_PREFIX$token/")
+                if (remember) rememberedLogins.create(viewer, viewOnly, credentials)?.let {
+                    result.put("remembered", it)
+                }
+                writeFixedResponse(writer, outputStream, "200 OK", "application/json",
+                    result.toString(), "Cache-Control: no-store\r\n")
+            }
+
+            val remembered = if (creatingViewerSession || closingViewerSession) header("X-Camera-Remembered") else null
+            if (remembered != null || closingViewerSession) {
+                val viewer = viewerOrigin(header("X-Camera-Viewer"))
+                val grant = if (viewer != null && remembered != null) {
+                    rememberedLogins.grant(remembered, viewer, adminCredentials, viewOnlyCredentials)
+                } else null
+                val credentials = if (grant?.viewOnly == true) viewOnlyCredentials else adminCredentials
+                if (grant == null || credentials == null) {
+                    writeFixedResponse(writer, outputStream, "401 Unauthorized", "text/plain", "Sign-in required.")
+                } else if (closingViewerSession) {
+                    rememberedLogins.revoke(requireNotNull(remembered))
+                    header("X-Camera-Session")?.let(viewerSessions::revoke)
+                    writeFixedResponse(writer, outputStream, "200 OK", "text/plain", "Signed out.")
+                } else {
+                    sendViewerSession(grant.viewer, grant.viewOnly, credentials, false)
+                }
+                return
+            }
+
             // Rejects a wrong or malformed login. Repeated failures from one address are slowed
             // down instead of answered with 429: behind OpenTunnel every visitor shares the
             // bridge's loopback address, and a 429 would hide the login prompt from everyone.
@@ -868,18 +903,13 @@ class StreamingServerHelper(
             }
 
             if (creatingViewerSession) {
-                val viewer = viewerOrigin(headers.firstOrNull {
-                    it.substringBefore(':').equals("X-Camera-Viewer", ignoreCase = true)
-                }?.substringAfter(':')?.trim())
+                val viewer = viewerOrigin(header("X-Camera-Viewer"))
                 val credentials = if (isViewOnly) viewOnlyCredentials else adminCredentials
                 if (viewer == null || credentials == null) {
                     writeFixedResponse(writer, outputStream, "403 Forbidden", "text/plain",
                         "Camera sign-in is required to use the viewer.")
                 } else {
-                    val token = viewerSessions.create(viewer, isViewOnly, credentials)
-                    writeFixedResponse(writer, outputStream, "200 OK", "application/json",
-                        JSONObject().put("path", "$VIEWER_SESSION_PREFIX$token/").toString(),
-                        "Cache-Control: no-store\r\n")
+                    sendViewerSession(viewer, isViewOnly, credentials, header("X-Camera-Remember") == "1")
                 }
                 return
             }

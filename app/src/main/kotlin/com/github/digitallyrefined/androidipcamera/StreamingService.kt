@@ -342,6 +342,7 @@ class StreamingService : LifecycleService() {
     @Volatile private var checkingDaylightWithoutTorch = false
     private val nightEvaluation = Mutex()
     private val ambientLightTransition = AmbientLightTransition()
+    private val cameraTorchDaylight = CameraTorchDaylight()
     private var lastDaylightProbeMs: Long? = null
     /** Overheat protection has paused streaming and must also hold the torch off. */
     @Volatile private var overheatPaused = false
@@ -538,7 +539,15 @@ class StreamingService : LifecycleService() {
             recordLog(AppLogSource.SERVICE, "Service restarted by Android after its process ended")
             startStreamingServer()
         }
-        return super.onStartCommand(intent, flags, startId)
+        super.onStartCommand(intent, flags, startId)
+        return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (foregroundNotificationStarted && AppRunState.wasRunning(this)) {
+            recordLog(AppLogSource.SERVICE, "Camera window dismissed; foreground service remains running")
+        }
     }
 
     private fun handleStopService() {
@@ -619,12 +628,6 @@ class StreamingService : LifecycleService() {
             Log.i(TAG, "On demand Camera AE starts in day mode; clearing the previous night state")
             nightModeSelected = false
             NightMode.setEnabled(this, false)
-        }
-        if (AutoNightMode.mode(this) == AutoNightMode.MODE_CAMERA_AE &&
-            NightMode.torchMode(this) == NightMode.TORCH_MODE_ALWAYS && !onDemandMode()
-        ) {
-            Log.w(TAG, "Camera AE and always-on torch are incompatible in always-on modes; disabling the torch")
-            NightMode.setTorchMode(this, NightMode.TORCH_MODE_OFF)
         }
         CameraLightMeter.reset()
         refreshTorchStrengthMaxLevel()
@@ -3063,6 +3066,7 @@ class StreamingService : LifecycleService() {
     private suspend fun evaluateNightTrigger() {
         val mode = AutoNightMode.mode(this)
         val onDemand = onDemandMode()
+        if (mode != AutoNightMode.MODE_CAMERA_AE || !alwaysTorchActive) cameraTorchDaylight.reset()
         if (mode == AutoNightMode.MODE_OFF) {
             autoNightScheduleOn = null
             nightLensLastDark = null
@@ -3150,9 +3154,11 @@ class StreamingService : LifecycleService() {
         } else {
             stopAlwaysTorch()
         }
-        // On demand with the dark torch selected: wait for a camera session instead of turning on
-        // night stills first. The next viewer starts normal video and the torch lit by the loop.
-        if (NightMode.torchMode(this) == NightMode.TORCH_MODE_ALWAYS && onDemand && shouldBeOn) return
+        // The scene meter needs normal live frames, including during unlit daylight checks.
+        // On demand also waits for a session instead of starting night stills while idle.
+        if (NightMode.torchMode(this) == NightMode.TORCH_MODE_ALWAYS && shouldBeOn &&
+            (onDemand || mode == AutoNightMode.MODE_CAMERA_AE)
+        ) return
         if (!AutoNightMode.isSwitchingEnabled(this)) return
         if (shouldBeOn == nightModeSelected) return
         Log.i(TAG, "Auto night mode ($mode): turning night mode ${if (shouldBeOn) "on" else "off"}")
@@ -3210,12 +3216,64 @@ class StreamingService : LifecycleService() {
                 AutoNightMode.scheduleStartMinutes(this),
                 AutoNightMode.scheduleEndMinutes(this),
             )
-            AutoNightMode.MODE_CAMERA_AE -> CameraLightMeter.decide(
-                AutoNightMode.cameraAeThreshold(this),
-                now,
-                AutoNightMode.cameraAeExitLuma(this),
-            )
+            AutoNightMode.MODE_CAMERA_AE -> cameraSceneNight(now)
             else -> AutoNightMode.shouldBeNight(mode, gpsNight, luxNight)
+        }
+    }
+
+    private suspend fun cameraSceneNight(now: Long): Boolean? {
+        if (manualTorchRequested()) {
+            cameraTorchDaylight.reset()
+            return if (alwaysTorchActive) true else autoNightScheduleOn
+        }
+        val threshold = AutoNightMode.cameraAeThreshold(this)
+        val exitLuma = AutoNightMode.cameraAeExitLuma(this)
+        if (!alwaysTorchActive) return CameraLightMeter.decide(threshold, now, exitLuma)
+        if (overheatPaused || !captureRunning ||
+            !cameraTorchDaylight.isDue(SystemClock.elapsedRealtime())
+        ) return true
+        return !checkUnlitCameraScene(threshold, exitLuma)
+    }
+
+    /** Inspect live, unlit frames without stopping or reopening the camera or recorder. */
+    private suspend fun checkUnlitCameraScene(threshold: Int, exitLuma: Int): Boolean {
+        val session = runningSession ?: return false
+        val activeBackend = backend ?: return false
+        fun stillChecking(): Boolean =
+            alwaysTorchActive && !manualTorchRequested() && !overheatPaused && captureRunning &&
+                runningSession === session && backend === activeBackend &&
+                AutoNightMode.mode(this) == AutoNightMode.MODE_CAMERA_AE &&
+                NightMode.torchMode(this) == NightMode.TORCH_MODE_ALWAYS
+
+        checkingDaylightWithoutTorch = true
+        var daylight = false
+        try {
+            if (!stillChecking()) return false
+            val fromMs = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+                if (!stillChecking()) null else {
+                    applyTorch(false)
+                    // Discard transition frames while the torch and auto-exposure settle.
+                    System.currentTimeMillis() + 900L
+                }
+            } ?: return false
+            delay(2_000L)
+            val first = if (stillChecking()) CameraLightMeter.daylightAfter(fromMs, threshold, exitLuma) else null
+            if (first != null) delay(1_100L)
+            val bright = stillChecking() && first != null &&
+                CameraLightMeter.daylightAfter(first + 1L, threshold, exitLuma) != null
+            daylight = cameraTorchDaylight.finish(SystemClock.elapsedRealtime(), bright)
+            if (bright) recordLog(AppLogSource.CAMERA, if (daylight) {
+                "Rear camera confirmed daylight without the torch"
+            } else {
+                "Rear camera detected possible daylight; checking again"
+            })
+            return daylight
+        } finally {
+            if (daylight) {
+                CameraLightMeter.confirmDaylight()
+                stopAlwaysTorch()
+            }
+            checkingDaylightWithoutTorch = false
         }
     }
 
@@ -4623,12 +4681,6 @@ class StreamingService : LifecycleService() {
                     if (mode == AutoNightMode.MODE_LUX && !AutoNightMode.hasLightSensor(this)) {
                         Log.w(TAG, "Ignoring auto_night_mode=$mode: no ambient light sensor")
                         mode = AutoNightMode.MODE_OFF
-                    } else if (mode == AutoNightMode.MODE_CAMERA_AE &&
-                        NightMode.torchMode(this) == NightMode.TORCH_MODE_ALWAYS &&
-                        !onDemandMode()
-                    ) {
-                        Log.w(TAG, "Ignoring auto_night_mode=camera_ae: always-on torch would blind the meter")
-                        return
                     } else if (!NightMode.supports(this, camId())) {
                         Log.w(TAG, "Ignoring auto_night_mode=$mode: ${camId()} has no night-mode still pipeline")
                         mode = AutoNightMode.MODE_OFF
@@ -4745,17 +4797,6 @@ class StreamingService : LifecycleService() {
                     NightMode.setTorchMode(this, NightMode.TORCH_MODE_OFF)
                     stopAlwaysTorch()
                     endAutoFlashCycle()
-                    return
-                }
-                // Camera AE can use the always torch in On demand (the decision is latched for the
-                // session). In always-on modes the torch would blind the meter permanently.
-                if (mode == NightMode.TORCH_MODE_ALWAYS &&
-                    AutoNightMode.mode(this) == AutoNightMode.MODE_CAMERA_AE &&
-                    !onDemandMode()
-                ) {
-                    Log.w(TAG, "Ignoring night_torch_mode=always: Camera AE cannot meter through the torch")
-                    NightMode.setTorchMode(this, NightMode.TORCH_MODE_OFF)
-                    stopAlwaysTorch()
                     return
                 }
                 NightMode.setTorchMode(this, mode)
@@ -6160,12 +6201,6 @@ class StreamingService : LifecycleService() {
             NightMode.setTorchMode(this, NightMode.TORCH_MODE_OFF)
             endAutoFlashCycle()
             return
-        }
-        if (torch == NightMode.TORCH_MODE_ALWAYS &&
-            AutoNightMode.mode(this) == AutoNightMode.MODE_CAMERA_AE && !onDemandMode()
-        ) {
-            NightMode.setTorchMode(this, NightMode.TORCH_MODE_OFF)
-            stopAlwaysTorch()
         }
     }
 

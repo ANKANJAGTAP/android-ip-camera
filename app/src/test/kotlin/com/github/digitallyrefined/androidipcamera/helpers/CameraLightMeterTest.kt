@@ -13,6 +13,46 @@ class CameraLightMeterTest {
         CameraLightMeter.reset()
     }
 
+    @Test
+    fun `torch checks reject stale frames and samples from night processing`() {
+        val offAt = 10_000L
+        CameraLightMeter.reportLuma(200f, offAt - 1, clearAe = true)
+        assertNull(CameraLightMeter.daylightAfter(offAt, 90, 60, nowMs = offAt + 500))
+        CameraLightMeter.reportLuma(100f, offAt + 600, source = CameraLightMeter.Source.NIGHT_ANALYSIS)
+        assertNull(CameraLightMeter.daylightAfter(offAt, 90, 60, nowMs = offAt + 650))
+        CameraLightMeter.reportLuma(30f, offAt + 800, clearAe = true)
+        assertNull(CameraLightMeter.daylightAfter(offAt, 90, 60, nowMs = offAt + 900))
+        CameraLightMeter.reportLuma(90f, offAt + 1_300, clearAe = true)
+        assertEquals(offAt + 1_300, CameraLightMeter.daylightAfter(offAt, 90, 60, nowMs = offAt + 1_500))
+        assertNull(CameraLightMeter.daylightAfter(offAt + 1_301, 90, 60, nowMs = offAt + 1_500))
+    }
+
+    @Test
+    fun `a daylight check never mixes fresh unlit luma with older exposure`() {
+        val offAt = 10_000L
+        dark(offAt - 1)
+        CameraLightMeter.reportLuma(100f, offAt + 1_000)
+        assertEquals(offAt + 1_000, CameraLightMeter.daylightAfter(offAt, 90, 60, nowMs = offAt + 1_200))
+    }
+
+    @Test
+    fun `daylight turns off the torch only after two separate unlit checks`() {
+        val probe = CameraTorchDaylight()
+        assertFalse(probe.isDue(0))
+        assertFalse(probe.isDue(119_999))
+        assertTrue(probe.isDue(120_000))
+        assertFalse(probe.finish(122_000, bright = true))
+        assertFalse(probe.isDue(136_999))
+        assertTrue(probe.isDue(137_000))
+        assertFalse(probe.finish(139_000, bright = false))
+        assertFalse(probe.isDue(258_999))
+        assertTrue(probe.isDue(259_000))
+        assertFalse(probe.finish(261_000, bright = true))
+        assertTrue(probe.isDue(276_000))
+        assertTrue(probe.finish(278_000, bright = true))
+        assertFalse(probe.isDue(278_001))
+    }
+
     private fun dark(at: Long) {
         CameraLightMeter.reportAe(
             iso = 6300,

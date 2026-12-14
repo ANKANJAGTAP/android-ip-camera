@@ -65,6 +65,13 @@ above on every push to `direct-boot` and every `v*` tag, and publishes the APK a
 Tested on a Mi 11X (Android 13, MIUI): server, video, audio, recording and the OpenTunnel
 link all work after a restart with the PIN screen untouched, and survive screen-off and unlock.
 
+## Background operation
+
+Home and removing the camera window from Recents leave its foreground service running. The
+app asks for confirmation before its Exit button stops the camera. For a mounted Xiaomi,
+enable **Background autostart** and set the app’s battery setting to **No restrictions**.
+Android’s Force stop and the notification’s Stop action end the camera until it is opened again.
+
 ## Dashboard alerts and installation
 
 The dashboard shows a warning if the camera loses charger power, including a low-battery state
@@ -93,6 +100,12 @@ trigger. It waits for stable darkness before switching on and uses a higher thre
 daylight transition. If the lit sensor says the room is bright, it briefly checks the light with
 the flashlight off to distinguish real daylight from reflections. Test the sensor with the phone
 in its mount and keep its ambient-light sensor clear.
+
+If the screen faces a wall, select **Camera AE** with the rear camera and set **Torch → On while dark**.
+The scene meter uses the camera's live frames and exposure. Once lit, the torch briefly switches off
+about every two minutes to sample the scene in its own light. Two separate bright checks turn the
+torch off. The recording continues through the checks and may briefly dim.
+
 
 ## Backblaze B2 cloud backup
 

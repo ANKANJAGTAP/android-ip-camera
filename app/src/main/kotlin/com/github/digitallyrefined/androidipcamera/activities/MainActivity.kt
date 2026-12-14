@@ -248,7 +248,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<ImageButton>(R.id.exitButton).setOnClickListener {
-            exitApp()
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle(R.string.stop_camera_service_title)
+                .setMessage(R.string.stop_camera_service_message)
+                .setNegativeButton(R.string.settings_cancel, null)
+                .setPositiveButton(R.string.stop_camera_service_title) { _, _ -> exitApp() }
+                .show()
         }
 
         setupPreviewPinchToZoom()

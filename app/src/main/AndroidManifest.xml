@@ -81,6 +81,7 @@
         <service
             android:name=".StreamingService"
             android:foregroundServiceType="camera|microphone|location|connectedDevice"
+            android:stopWithTask="false"
             android:exported="false" />
 
         <receiver

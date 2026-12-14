@@ -78,6 +78,7 @@ object CameraLightMeter {
     private var frameDurationNs: Long? = null
     private var luma: Float? = null
     private var lumaAtMs = 0L
+    private var aeAtMs = 0L
     private var sampleAtMs = 0L
     private var lastLumaSampleAtMs = 0L
     private var source = Source.NONE
@@ -102,6 +103,7 @@ object CameraLightMeter {
             this.isoMax = isoMax?.takeIf { it > 0 }
             this.exposureNs = exposureNs?.takeIf { it > 0 }
             this.frameDurationNs = frameDurationNs?.takeIf { it > 0 }
+            aeAtMs = nowMs
             this.source = source
             sampleAtMs = nowMs
         }
@@ -123,6 +125,7 @@ object CameraLightMeter {
                 isoMax = null
                 exposureNs = null
                 frameDurationNs = null
+                aeAtMs = 0L
             }
             this.source = source
             sampleAtMs = nowMs
@@ -300,6 +303,56 @@ object CameraLightMeter {
         if (latched) return decidedNight
         if (nowMs < holdUntilMs) return decidedNight
         if (sampleAtMs == 0L || nowMs - sampleAtMs > SAMPLE_STALE_MS) return null
+        val scene = assess(thresholdPercent, exitLuma, nowMs) ?: return null
+        val target = if (decidedNight) !scene.daylight else scene.dark
+        if (target == decidedNight) {
+            pendingNight = decidedNight
+            pendingSinceMs = nowMs
+            return decidedNight
+        }
+        if (pendingNight != target) {
+            pendingNight = target
+            pendingSinceMs = nowMs
+        }
+        val dwell = when {
+            target -> ENTER_DWELL_MS
+            scene.whiteFrame -> WHITE_EXIT_DWELL_MS
+            else -> EXIT_DWELL_MS
+        }
+        if (nowMs - pendingSinceMs >= dwell) {
+            decidedNight = target
+            pendingSinceMs = nowMs
+        }
+        return decidedNight
+    }
+
+    /** A usable daylight sample captured after the torch was extinguished and exposure settled. */
+    fun daylightAfter(
+        fromMs: Long,
+        thresholdPercent: Int,
+        exitLuma: Int,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long? = synchronized(lock) {
+        if (source != Source.VIDEO) return null
+        val scene = assess(thresholdPercent, exitLuma, nowMs, fromMs) ?: return null
+        scene.atMs.takeIf { scene.daylight }
+    }
+
+    fun confirmDaylight(nowMs: Long = System.currentTimeMillis()) {
+        synchronized(lock) {
+            decidedNight = false
+            pendingNight = false
+            pendingSinceMs = nowMs
+            holdUntilMs = nowMs + DECISION_SETTLE_MS
+            latched = false
+        }
+    }
+
+    private data class Scene(val dark: Boolean, val daylight: Boolean, val whiteFrame: Boolean, val atMs: Long)
+
+    // Call with lock held. AE and luma can arrive independently. A probe must never combine
+    // a new unlit frame with stale exposure telemetry from a frame lit by the torch.
+    private fun assess(thresholdPercent: Int, exitLuma: Int, nowMs: Long, fromMs: Long = 1L): Scene? {
         val threshold = thresholdPercent.coerceIn(MIN_THRESHOLD_PERCENT, MAX_THRESHOLD_PERCENT) / 100.0
         val dayExitLuma = exitLuma.coerceIn(MIN_EXIT_LUMA, MAX_EXIT_LUMA).toFloat()
         val isoValue = iso
@@ -308,10 +361,11 @@ object CameraLightMeter {
         val frameValue = frameDurationNs
 
         val aeUsable = isoValue != null && isoMaxValue != null && exposureValue != null &&
-            frameValue != null && frameValue > 0
+            frameValue != null && frameValue > 0 && aeAtMs in fromMs..nowMs &&
+            nowMs - aeAtMs <= SAMPLE_STALE_MS
         // Night stills are deliberately excluded from this meter: their processed brightness says
         // nothing about the scene. Only the day-referenced video/preview luma is used here.
-        val lumaValue = if (lumaAtMs > 0L && nowMs - lumaAtMs <= LUMA_STALE_MS) luma else null
+        val lumaValue = luma.takeIf { lumaAtMs in fromMs..nowMs && nowMs - lumaAtMs <= LUMA_STALE_MS }
         val lumaEnter = lumaValue != null && lumaValue <= LUMA_ENTER_MAX
         val lumaExit = lumaValue != null && lumaValue >= dayExitLuma
         val whiteFrame = lumaValue != null && lumaValue >= LUMA_WHITE_EXIT_MIN
@@ -334,26 +388,8 @@ object CameraLightMeter {
             exitDay = value >= dayExitLuma
         }
 
-        val target = if (decidedNight) !(exitDay || whiteFrame) else enterDark
-        if (target == decidedNight) {
-            pendingNight = decidedNight
-            pendingSinceMs = nowMs
-            return decidedNight
-        }
-        if (pendingNight != target) {
-            pendingNight = target
-            pendingSinceMs = nowMs
-        }
-        val dwell = when {
-            target -> ENTER_DWELL_MS
-            whiteFrame -> WHITE_EXIT_DWELL_MS
-            else -> EXIT_DWELL_MS
-        }
-        if (nowMs - pendingSinceMs >= dwell) {
-            decidedNight = target
-            pendingSinceMs = nowMs
-        }
-        return decidedNight
+        val atMs = if (lumaValue != null) lumaAtMs else aeAtMs
+        return Scene(enterDark, exitDay || whiteFrame, whiteFrame, atMs)
     }
 
     fun reset() {
@@ -364,6 +400,7 @@ object CameraLightMeter {
             frameDurationNs = null
             luma = null
             lumaAtMs = 0L
+            aeAtMs = 0L
             sampleAtMs = 0L
             lastLumaSampleAtMs = 0L
             source = Source.NONE

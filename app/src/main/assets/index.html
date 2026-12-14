@@ -3176,11 +3176,6 @@
         alert(t('autoNight.noLux'));
         return;
       }
-      if (mode === 'camera_ae' && autoTorchModeValue === 'always' && recordingMode !== 'off') {
-        if (select) select.value = autoNightModeValue;
-        alert(t('autoNight.cameraAeOnDemand'));
-        return;
-      }
       const needsGpsPermission = mode !== 'off' &&
         autoNightModeIncludesGps(mode) && !autoNightLocationGranted;
       autoNightModeValue = mode;
@@ -3306,7 +3301,7 @@
         hint.textContent = t('torch.motionOk');
       } else if (autoTorchModeValue === 'always') {
         hint.textContent = (autoNightModeValue === 'camera_ae' && recordingMode !== 'off')
-          ? t('torch.alwaysNeedsOnDemand')
+          ? t('torch.cameraAeChecks')
           : t('torch.alwaysOk');
       } else {
         hint.textContent = t('torch.off');
@@ -3318,8 +3313,7 @@
       const section = getElById('autoFlashSection');
       if (!select || !section) return;
       const scheduleActive = autoNightModeValue !== 'off';
-      const alwaysAllowed = scheduleActive &&
-        !(autoNightModeValue === 'camera_ae' && recordingMode !== 'off');
+      const alwaysAllowed = scheduleActive;
       const motionAllowed = scheduleActive && motionDetectionActive();
       select.disabled = !scheduleActive;
       const alwaysOption = select.querySelector('option[value="always"]');
@@ -3333,9 +3327,6 @@
         const notes = [];
         if (scheduleActive && !motionAllowed) {
           notes.push(t('torch.availabilityMotion'));
-        }
-        if (scheduleActive && !alwaysAllowed) {
-          notes.push(t('torch.availabilityAlways'));
         }
         availability.textContent = notes.join(' ');
         availability.style.display = notes.length ? '' : 'none';
@@ -3356,11 +3347,6 @@
       if (mode === 'motion' && !motionDetectionActive()) {
         if (select) select.value = autoTorchModeValue;
         alert(t('torch.motionNeedsAlert'));
-        return;
-      }
-      if (mode === 'always' && autoNightModeValue === 'camera_ae' && recordingMode !== 'off') {
-        if (select) select.value = autoTorchModeValue;
-        alert(t('autoNight.cameraAeOnDemand'));
         return;
       }
       autoTorchModeValue = mode;

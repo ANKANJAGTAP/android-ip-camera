@@ -3,9 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#10171a">
+  <meta name="theme-color" content="#0d1416">
   <meta name="referrer" content="no-referrer">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Camera Viewer</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/pwa/icon-180.png">
@@ -13,56 +15,73 @@
   <script src="/pwa/viewer.js" defer></script>
 </head>
 <body class="viewer">
-  <header class="viewer-header">
-    <div class="identity"><img src="/pwa/icon-192.png" alt="" width="36" height="36"><h1>Camera Viewer</h1></div>
-    <button id="install" class="secondary install" type="button">Install app</button>
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></symbol>
+    <symbol id="i-install" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></symbol>
+    <symbol id="i-retry" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M15 10l5-3v10l-5-3M3 7h12v10H3z"/></symbol>
+  </svg>
+
+  <header class="app-bar">
+    <div class="brand"><img src="/pwa/icon-192.png" alt="" width="32" height="32"><h1>Camera Viewer</h1></div>
+    <nav id="devices" class="device-list" aria-label="Saved cameras"></nav>
+    <div class="bar-actions">
+      <button id="add" class="icon-button" type="button" title="Add camera" aria-label="Add camera">
+        <svg aria-hidden="true"><use href="#i-plus"/></svg><span class="label">Add</span>
+      </button>
+      <button id="edit" class="icon-button" type="button" title="Manage camera" aria-label="Manage camera" hidden>
+        <svg aria-hidden="true"><use href="#i-gear"/></svg><span class="label">Manage</span>
+      </button>
+      <button id="install" class="icon-button" type="button" title="Install app" aria-label="Install app">
+        <svg aria-hidden="true"><use href="#i-install"/></svg><span class="label">Install</span>
+      </button>
+    </div>
   </header>
-  <nav class="device-bar" aria-label="Camera devices">
-    <div id="devices" class="device-list" aria-label="Saved cameras"></div>
-    <button id="add" class="primary add" type="button"><span aria-hidden="true">+</span> Add device</button>
-  </nav>
+
   <main id="stage" class="stage">
     <section id="empty" class="empty">
-      <img src="/pwa/icon-192.png" alt="" width="72" height="72">
-      <h2>Add a camera</h2>
-      <p>Use the HTTPS address from IP Camera Boot to open its feed here.</p>
+      <div class="empty-icon" aria-hidden="true"><svg><use href="#i-camera"/></svg></div>
+      <h2>Add your first camera</h2>
+      <p>Use the HTTPS address shown in IP Camera Boot. You'll sign in to it once.</p>
       <button id="first" class="primary" type="button">Add this camera</button>
     </section>
-    <section id="selection" class="selection" hidden aria-label="Selected camera">
-      <header class="camera-heading">
-        <div class="camera-title"><h2 id="name"></h2><span id="status" class="status" data-state="loading" role="status">Connecting</span></div>
-        <div class="camera-actions">
-          <button id="retry" class="secondary" type="button" hidden>Retry</button>
-          <button id="edit" class="secondary" type="button">Manage device</button>
-        </div>
-      </header>
+    <section id="selection" class="selection" hidden aria-labelledby="name">
+      <h2 id="name" class="visually-hidden"></h2>
+      <span id="status" class="visually-hidden" data-state="loading" role="status">Connecting</span>
       <div id="frames" class="frames"></div>
       <div id="unavailable" class="empty compact" hidden>
-        <h3>Camera unavailable</h3>
-        <p>Check that the camera is online, the link is current, and IP Camera Boot is updated.</p>
-        <a id="direct" class="secondary" target="_blank" rel="noopener noreferrer">Open camera directly</a>
+        <div class="empty-icon warn" aria-hidden="true"><svg><use href="#i-camera"/></svg></div>
+        <h2>Camera unavailable</h2>
+        <p>Check that the phone is online, the address is current and IP Camera Boot is running.</p>
+        <div class="empty-actions">
+          <button id="retry" class="primary" type="button"><svg aria-hidden="true"><use href="#i-retry"/></svg>Retry</button>
+          <a id="direct" class="secondary" target="_blank" rel="noopener noreferrer">Open camera directly</a>
+        </div>
       </div>
     </section>
   </main>
+
   <dialog id="device-dialog" aria-labelledby="device-heading">
     <form id="device-form">
-      <h2 id="device-heading">Add device</h2>
-      <label>Device name<input id="device-name" type="text" maxlength="48" required placeholder="Front door"></label>
-      <label>Camera HTTPS address<input id="device-url" type="url" maxlength="255" required spellcheck="false" autocapitalize="off" placeholder="https://camera.example"></label>
+      <h2 id="device-heading">Add camera</h2>
+      <label>Name<input id="device-name" type="text" maxlength="48" required placeholder="Front door" autocomplete="off"></label>
+      <label>HTTPS address<input id="device-url" type="url" maxlength="255" required spellcheck="false" autocapitalize="off" placeholder="https://camera.example"></label>
       <p id="device-error" class="form-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button id="sign-out" class="secondary" type="button" hidden>Sign out</button>
         <button id="remove" class="danger" type="button" hidden>Remove</button>
+        <span class="spacer"></span>
         <button id="cancel" class="secondary" type="button">Cancel</button>
-        <button class="primary" type="submit">Save device</button>
+        <button class="primary" type="submit">Save</button>
       </div>
     </form>
   </dialog>
   <dialog id="install-dialog" aria-labelledby="install-heading">
     <h2 id="install-heading">Install Camera Viewer</h2>
     <dl>
-      <dt>iPhone or iPad</dt><dd>In Safari, choose Share → Add to Home Screen. Turn on Open as Web App if prompted.</dd>
-      <dt>Android</dt><dd>In Chrome, open the browser menu and choose Install app or Add to Home screen.</dd>
+      <dt>iPhone or iPad</dt><dd>In Safari, choose Share → Add to Home Screen. Turn on Open as Web App if asked.</dd>
+      <dt>Android</dt><dd>In Chrome, open the menu and choose Install app or Add to Home screen.</dd>
       <dt>Laptop or desktop</dt><dd>In Chrome or Edge, use the install icon in the address bar or the browser menu.</dd>
     </dl>
     <form method="dialog" class="dialog-actions"><button class="primary">Done</button></form>

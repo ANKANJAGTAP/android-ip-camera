@@ -14,16 +14,75 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 }
 .status-overlay { border-color: #476069; background: #152127e3; }
 .locked, .controls-panel .field-hint { color: #a8bbbf; }
-.embedded-viewer .header { order: 0; padding: 6px 12px; min-height: 49px; }
-.embedded-viewer .camera-brand, .embedded-viewer #supportBtn, .embedded-viewer .docs-link, .embedded-viewer .version-link { display: none; }
-.embedded-viewer .header-actions { margin-inline-start: auto; }
-.embedded-viewer .header-actions .btn { min-height: 34px; }
+
+@media (min-width: 1400px) {
+  .controls-panel { width: 400px; }
+}
+
+/* Inside Camera Viewer the page has no header row: the view buttons float over the video as a
+   pill toolbar and the charger alert sits under them, so the video keeps the whole height. */
+.embedded-viewer .camera-brand,
+.embedded-viewer #supportBtn,
+.embedded-viewer .docs-link,
+.embedded-viewer .version-link { display: none !important; }
+.embedded-viewer .header {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 40;
+  width: auto;
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  flex-wrap: nowrap;
+}
+.embedded-viewer .header-actions { width: auto; margin: 0; gap: 6px; }
+.embedded-viewer .header-actions .btn {
+  flex: none;
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  border-radius: 999px;
+  background: rgba(13, 20, 22, 0.74);
+  border-color: rgba(255, 255, 255, 0.16);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+.embedded-viewer .header-actions .btn:hover { background: rgba(34, 50, 55, 0.9); }
+.embedded-viewer .header-actions .btn.active,
+html.embedded-viewer body.controls-open .header-actions .controls-toggle {
+  background: rgba(140, 227, 206, 0.94);
+  border-color: transparent;
+  color: #0a2a22;
+}
+.embedded-viewer .charging-alert {
+  position: fixed;
+  top: 52px;
+  bottom: auto;
+  left: 8px;
+  z-index: 40;
+  max-width: min(calc(100% - 16px), 460px);
+  padding: 5px 12px;
+  border: 1px solid #745822;
+  border-radius: 999px;
+  font-size: 12.5px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
 @media (max-width: 900px) {
-  .embedded-viewer .header { padding-top: 6px; }
   .controls-panel .tabs button { min-height: 44px; }
   #flashBtn, #muteBtn, #pttBtn, #recordToggleBtn, #snapBtn, #sirenBtn { min-height: 44px; }
 }
 @media (max-width: 520px) {
   .header-actions .btn { min-height: 40px; }
-  .embedded-viewer .header-actions .btn { min-height: 36px; }
+}
+/* Narrow phones: the Wi-Fi/battery badge moves to the bottom of the video so it never sits
+   under the floating toolbar. */
+@media (max-width: 560px) {
+  .embedded-viewer .status-overlay { top: auto; bottom: 8px; right: 8px; }
+  .embedded-viewer .header-actions .btn { padding: 6px 10px; font-size: 12px; }
 }

@@ -91,17 +91,34 @@ function tell(connection, active) {
   }, connection.origin);
 }
 
+// Two letters for the landscape rail: "Front door" → FD, "Redmi" → RE, "Mi 11X" → MI.
+function initials(name) {
+  const words = name.trim().split(/[\s_-]+/).filter(Boolean);
+  const second = words[1] || '';
+  const letters = words.length > 1 && /^\p{L}/u.test(second) ? words[0][0] + second[0] : (words[0] || '').slice(0, 2);
+  return letters.toUpperCase();
+}
+
+function describeChip(button, name, state) {
+  button.dataset.state = state || '';
+  const label = state ? name + ', ' + states[state] : name;
+  button.title = label;
+  button.setAttribute('aria-label', label);
+}
+
 function setState(connection, state) {
   clearTimeout(connection.timeout);
   connection.state = state;
   const button = [...el('devices').children].find(node => node.dataset.origin === connection.origin);
-  if (button) button.dataset.state = state;
+  const device = devices.find(item => item.origin === connection.origin);
+  if (button && device) describeChip(button, device.name, state);
   if (connection.origin === selected) showState(connection);
 }
 
 function showState(connection) {
+  const device = devices.find(item => item.origin === connection.origin);
   el('status').dataset.state = connection.state;
-  el('status').textContent = states[connection.state];
+  el('status').textContent = (device ? device.name + ': ' : '') + states[connection.state];
   const offline = connection.state === 'offline';
   el('retry').hidden = !offline;
   el('unavailable').hidden = !offline;
@@ -136,14 +153,19 @@ function render() {
   list.replaceChildren();
   for (const device of devices) {
     const button = document.createElement('button');
+    const avatar = document.createElement('span');
     const text = document.createElement('span');
     button.className = 'device';
     button.type = 'button';
     button.dataset.origin = device.origin;
-    button.dataset.state = connections.get(device.origin)?.state || '';
     button.setAttribute('aria-pressed', String(device.origin === selected));
+    describeChip(button, device.name, connections.get(device.origin)?.state);
+    avatar.className = 'avatar';
+    avatar.setAttribute('aria-hidden', 'true');
+    avatar.textContent = initials(device.name);
+    text.className = 'device-name';
     text.textContent = device.name;
-    button.append(text);
+    button.append(avatar, text);
     button.addEventListener('click', () => {
       if (selected === device.origin) return;
       selected = device.origin;
@@ -163,8 +185,11 @@ function render() {
   const device = devices.find(item => item.origin === selected);
   el('empty').hidden = !!device;
   el('selection').hidden = !device;
+  el('edit').hidden = !device;
   if (!device) return;
   el('name').textContent = device.name;
+  el('edit').title = 'Manage ' + device.name;
+  el('edit').setAttribute('aria-label', 'Manage ' + device.name);
   el('direct').href = device.origin + '/';
   const connection = connections.get(device.origin) || connect(device);
   connection.frame.title = device.name + ' camera';
@@ -186,7 +211,7 @@ window.addEventListener('message', event => {
 function editDevice(origin, useLocal = false) {
   const device = devices.find(item => item.origin === origin);
   editing = device?.origin || null;
-  el('device-heading').textContent = device ? 'Manage device' : 'Add device';
+  el('device-heading').textContent = device ? 'Manage ' + device.name : 'Add camera';
   el('device-name').value = device?.name || (useLocal ? 'This camera' : '');
   el('device-url').value = device?.origin || (useLocal ? location.origin : '');
   el('remove').hidden = !device;

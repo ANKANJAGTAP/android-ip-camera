@@ -14,8 +14,10 @@
       <h1>Sign in to this camera</h1>
       <p id="camera-host"></p>
       <form id="sign-in">
-        <label>Camera username<input id="username" name="username" autocomplete="username" autocapitalize="off" required></label>
-        <label>Camera password<input id="password" name="password" type="password" autocomplete="current-password" required></label>
+        <div class="fields">
+          <label>Username<input id="username" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required></label>
+          <label>Password<input id="password" name="password" type="password" autocomplete="current-password" required></label>
+        </div>
         <label class="remember"><input id="remember" type="checkbox" checked> Keep me signed in on this device</label>
         <p id="error" class="form-error" role="alert" hidden></p>
         <button class="primary" type="submit">Connect camera</button>

@@ -112,6 +112,7 @@
   "h264.noDecoderTitle": "This browser has no WebCodecs H.264 decoder",
   "h264.notAvailable": "H.264 (N/A)",
   "h264.unsupportedAlert": "H.264 is not supported in this browser (WebCodecs unavailable)",
+  "header.controls": "Controls",
   "header.fit": "Fit Screen",
   "header.fullscreen": "Fullscreen",
   "header.original": "Original Size",

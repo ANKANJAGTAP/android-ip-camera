@@ -112,6 +112,7 @@
   "h264.noDecoderTitle": "当前浏览器不支持 WebCodecs H.264 解码器",
   "h264.notAvailable": "H.264（不可用）",
   "h264.unsupportedAlert": "当前浏览器不支持 H.264（WebCodecs 不可用）",
+  "header.controls": "控制",
   "header.fit": "适应屏幕",
   "header.fullscreen": "全屏",
   "header.original": "原始尺寸",

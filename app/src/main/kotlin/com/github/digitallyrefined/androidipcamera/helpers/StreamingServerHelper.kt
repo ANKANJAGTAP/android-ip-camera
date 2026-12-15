@@ -2093,7 +2093,9 @@ class StreamingServerHelper(
             })
             put("status", deviceStatusJson(recordStatus, batteryPercent, wifiStrength, temperatureC).apply {
                 put("charging", ChargingAlerts.status(context))
-                put("cloudBackup", CloudRecordings.status(context))
+                val b2 = CloudRecordings.status(context)
+                put("cloudBackup", if (DriveRecordings.connected(context) && !b2.optBoolean("enabled"))
+                    DriveRecordings.dashboardStatus(context) else b2)
             })
             put("settings", JSONObject().apply {
                 // Keep global stream-level settings here; per-camera lens settings are exposed

@@ -110,6 +110,7 @@ android {
 
     sourceSets {
         main {
+            kotlin.directories.add(preUnlockPilot ? 'src/preUnlockPilot/kotlin' : 'src/noGoogleDrive/kotlin')
             // Filled by buildOpenTunnelNative before the APK's JNI folders are merged.
             jniLibs.srcDirs += [pilotNativeLibraries ? file(pilotNativeLibraries) :
                 "${project.layout.buildDirectory.get().asFile}/rustJniLibs"]
@@ -377,6 +378,8 @@ tasks.matching { it.name == "preBuild" }.configureEach {
 }
 
 dependencies {
+    if (preUnlockPilot) implementation 'com.google.android.gms:play-services-auth:22.0.0'
+
     // 1.19.x requires compileSdk 37; keep the newest release that builds
     // against the project's compileSdk 36.
     implementation 'androidx.core:core-ktx:1.18.0'

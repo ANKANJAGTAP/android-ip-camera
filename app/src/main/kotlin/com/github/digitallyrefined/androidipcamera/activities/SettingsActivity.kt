@@ -84,6 +84,7 @@ class SettingsActivity : AppCompatActivity() {
 
     class SettingsFragment : PreferenceFragmentCompat() {
         private var openTunnelPollJob: Job? = null
+        private val driveBackup = DriveBackupPreference(this)
 
         private val pickCertificateFile = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult()
@@ -116,6 +117,7 @@ class SettingsActivity : AppCompatActivity() {
 
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
+            driveBackup.observe()
             setDivider(null)
             setDividerHeight(0)
             listView?.apply {
@@ -149,6 +151,7 @@ class SettingsActivity : AppCompatActivity() {
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
             setPreferencesFromResource(R.xml.preferences, rootKey)
             findPreference<Preference>("cloud_backup_setup")?.let { bindCloudBackupPreference(it, requireContext()) }
+            findPreference<Preference>("drive_backup_setup")?.let(driveBackup::bind)
 
             findPreference<androidx.preference.ListPreference>("app_language")?.apply {
                 // The locale itself is stored by AppCompat. Keeping this preference

@@ -653,6 +653,7 @@ class StreamingService : LifecycleService() {
             }
         }
         lifecycleScope.launch(Dispatchers.IO) { CloudRecordings(this@StreamingService).uploadLoop() }
+        lifecycleScope.launch(Dispatchers.IO) { DriveRecordings(this@StreamingService).uploadLoop() }
         startCameraWatchdog()
         startProcessPauseCheck()
         startEcoIdleLoop()
@@ -5662,11 +5663,15 @@ class StreamingService : LifecycleService() {
                     enc.height,
                     trigger,
                     microphoneAudio.takeIf { it.isAvailable() },
-                    onFinalized = { path ->
+                    onFinalized = { path, capturedAt ->
                         try {
                             CloudRecordings.enqueue(this, path)
                         } finally {
-                            FtpUploadScheduler.enqueue(this, path)
+                            try {
+                                DriveRecordings.enqueue(this, path, capturedAt)
+                            } finally {
+                                FtpUploadScheduler.enqueue(this, path)
+                            }
                         }
                     },
                 )

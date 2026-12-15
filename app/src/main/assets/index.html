@@ -5763,7 +5763,7 @@
       if (!summary) return;
       summary.hidden = !backup?.enabled;
       if (summary.hidden) return;
-      const parts = [t('cloud.title'), t(`cloud.${backup.state}`),
+      const parts = [t(backup.provider === 'drive' ? 'cloud.drive' : 'cloud.title'), t(`cloud.${backup.state}`),
         t('cloud.queued').replace('{count}', backup.queued || 0)];
       if (backup.missing > 0) parts.push(t('cloud.missing').replace('{count}', backup.missing));
       summary.textContent = parts.join(' · ');

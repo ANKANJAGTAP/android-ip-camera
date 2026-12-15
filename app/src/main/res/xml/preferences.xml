@@ -142,6 +142,11 @@
             android:persistent="false"
             app:iconSpaceReserved="false" />
         <Preference
+            android:key="drive_backup_setup"
+            android:title="@string/pref_drive_backup"
+            android:persistent="false"
+            app:iconSpaceReserved="false" />
+        <Preference
             android:key="reset_recording_storage"
             android:title="@string/pref_reset_recording_storage"
             android:summary="@string/pref_reset_recording_storage_summary"

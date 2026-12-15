@@ -44,8 +44,8 @@ class LocalRecorder(
     val trigger: Trigger = Trigger.MANUAL,
     /** Shared microphone capture; null when audio is unavailable (e.g. no RECORD_AUDIO permission). */
     private val audio: RecordingAudioSource? = null,
-    /** Called after a clip finalizes successfully, with its path relative to the recordings root. */
-    private val onFinalized: ((String) -> Unit)? = null,
+    /** Called after a clip finalizes successfully, with its relative path and capture start. */
+    private val onFinalized: ((String, Long) -> Unit)? = null,
 ) {
     enum class Trigger(val suffix: String) {
         MANUAL("manual"),
@@ -194,7 +194,7 @@ class LocalRecorder(
                 }
 
                 isRecording = true
-                recordingStartTimeMs = System.currentTimeMillis()
+                recordingStartTimeMs = now.time
                 lastFrameAtMs = SystemClock.elapsedRealtime()
                 audioListener?.let { listener ->
                     try {
@@ -290,7 +290,7 @@ class LocalRecorder(
             val path = relativePath
             if (muxerFinalized && path.isNotBlank()) {
                 try {
-                    onFinalized?.invoke(path)
+                    onFinalized?.invoke(path, recordingStartTimeMs)
                 } catch (e: Exception) {
                     Log.w(TAG, "onFinalized failed: ${e.message}")
                 }

@@ -187,4 +187,25 @@
     <string name="pref_cloud_backup_save">Enable backup</string>
     <string name="pref_cloud_backup_pause">Pause backup</string>
     <string name="pref_cloud_backup_save_error">Could not save the backup settings securely.</string>
+    <string name="pref_drive_backup">Google Drive backup</string>
+    <string name="pref_drive_help">Connect Google Drive, then queue a test file with Wi-Fi off and restore Wi-Fi. The app removes the test file after verifying it. You can then upload new clips at the current quality. A daily cleanup permanently removes camera uploads at least 15 days old.</string>
+    <string name="pref_drive_connect">Connect Google Drive</string>
+    <string name="pref_drive_test">Queue test file</string>
+    <string name="pref_drive_enable">Upload new clips</string>
+    <string name="pref_drive_error">Drive setup failed. Check Wi-Fi and choose the connected Google account.</string>
+    <string name="pref_drive_disconnected">Connect a Google account</string>
+    <string name="pref_drive_connected">Connected. Queue a test file to verify uploads.</string>
+    <string name="pref_drive_needs_consent">Reconnect your Google account</string>
+    <string name="pref_drive_storage_full">Google Drive storage is full</string>
+    <string name="pref_drive_wait_unlock">Waiting for the first unlock after reboot</string>
+    <string name="pref_drive_wait_wifi">Waiting for Wi-Fi</string>
+    <string name="pref_drive_retrying">Drive request failed. Retrying automatically.</string>
+    <string name="pref_drive_test_pending">Test file queued</string>
+    <string name="pref_drive_test_passed">Test passed. Ready to upload new clips.</string>
+    <string name="pref_drive_uploading">Uploading to Google Drive</string>
+    <string name="pref_drive_on">Google Drive backup is on</string>
+    <plurals name="pref_drive_queue">
+        <item quantity="one">%d clip queued</item>
+        <item quantity="other">%d clips queued</item>
+    </plurals>
 </resources>

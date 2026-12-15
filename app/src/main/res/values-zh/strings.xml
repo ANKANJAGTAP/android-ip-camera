@@ -181,4 +181,24 @@
     <string name="pref_cloud_backup_save">启用备份</string>
     <string name="pref_cloud_backup_pause">暂停备份</string>
     <string name="pref_cloud_backup_save_error">无法安全保存备份设置。</string>
+    <string name="pref_drive_backup">Google 云端硬盘备份</string>
+    <string name="pref_drive_help">连接 Google 云端硬盘后，关闭 Wi-Fi 并将测试文件加入队列，然后恢复 Wi-Fi。应用会在验证后删除测试文件。随后可按当前画质上传新录像。应用每天永久删除录制时间超过 15 天的云端录像。</string>
+    <string name="pref_drive_connect">连接 Google 云端硬盘</string>
+    <string name="pref_drive_test">将测试文件加入队列</string>
+    <string name="pref_drive_enable">上传新录像</string>
+    <string name="pref_drive_error">云端硬盘设置失败。请检查 Wi-Fi 并选择已连接的 Google 帐号。</string>
+    <string name="pref_drive_disconnected">连接 Google 帐号</string>
+    <string name="pref_drive_connected">已连接。请将测试文件加入队列以验证上传。</string>
+    <string name="pref_drive_needs_consent">重新连接 Google 帐号</string>
+    <string name="pref_drive_storage_full">Google 云端硬盘存储空间已满</string>
+    <string name="pref_drive_wait_unlock">正在等待重启后的首次解锁</string>
+    <string name="pref_drive_wait_wifi">正在等待 Wi-Fi</string>
+    <string name="pref_drive_retrying">云端硬盘请求失败。将自动重试。</string>
+    <string name="pref_drive_test_pending">测试文件已加入队列</string>
+    <string name="pref_drive_test_passed">测试通过，可以上传新录像。</string>
+    <string name="pref_drive_uploading">正在上传到 Google 云端硬盘</string>
+    <string name="pref_drive_on">已开启 Google 云端硬盘备份</string>
+    <plurals name="pref_drive_queue">
+        <item quantity="other">%d 个录像正在排队</item>
+    </plurals>
 </resources>

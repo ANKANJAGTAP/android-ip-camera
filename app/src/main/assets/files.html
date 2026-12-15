@@ -66,6 +66,10 @@
         color: #aaa;
       }
 
+      .file-details {
+        display: none;
+      }
+
       a {
         color: #459eff;
         text-decoration: none;
@@ -140,9 +144,31 @@
           padding: 8px 6px;
         }
 
-        th:nth-child(3),
-        td:nth-child(3) {
+        .file-size,
+        .file-time {
           display: none;
+        }
+
+        .file-details {
+          display: block;
+          margin-top: 4px;
+          color: #aaa;
+          font-size: 0.78rem;
+          line-height: 1.45;
+        }
+
+        .file-details span {
+          display: block;
+        }
+
+        td.actions button {
+          min-width: 44px;
+          min-height: 44px;
+          padding: 5px;
+        }
+
+        td.actions .download {
+          margin-right: 4px;
         }
       }
     </style>
@@ -153,8 +179,8 @@
       <thead>
         <tr>
           <th>Name</th>
-          <th>Size</th>
-          <th>Last Modified</th>
+          <th class="file-size">Size</th>
+          <th class="file-time">Time</th>
           <th></th>
         </tr>
       </thead>
@@ -188,8 +214,40 @@
         dateStyle: 'short',
         timeStyle: 'medium'
       });
-      function formatDate(ms) {
-        return dateFormat.format(ms);
+
+      function fileTimestamp(entry) {
+        // Recording names store the camera's local start time. Keep that clock
+        // time when the viewer is in another time zone.
+        const recording = !entry.isDirectory &&
+          /^(\d{4}-\d{2}-\d{2})-([01]\d|2[0-3])([0-5]\d)([0-5]\d)(?:-[^.]+)?\.mp4$/i.exec(entry.name);
+        if (recording) {
+          const [, date, hours, minutes, seconds] = recording;
+          const clock = hours + ':' + minutes + ':' + seconds;
+          const dateTime = date + 'T' + clock;
+          const calendarDate = new Date(dateTime + 'Z');
+          if (Number.isFinite(calendarDate.valueOf()) && calendarDate.toISOString().slice(0, 10) === date) {
+            return {label: 'Recorded', text: date + ' ' + clock, dateTime};
+          }
+        }
+
+        if (Number.isFinite(entry.lastModifiedMs)) {
+          const modified = new Date(entry.lastModifiedMs);
+          if (Number.isFinite(modified.valueOf())) {
+            return {label: 'Modified', text: dateFormat.format(modified), dateTime: modified.toISOString()};
+          }
+        }
+        return null;
+      }
+
+      function renderTimestamp(timestamp) {
+        const detail = document.createElement('span');
+        if (timestamp) {
+          const time = document.createElement('time');
+          time.dateTime = timestamp.dateTime;
+          time.textContent = timestamp.text;
+          detail.append(timestamp.label + ' ', time);
+        }
+        return detail;
       }
 
       function joinPath(dir, name) {
@@ -299,12 +357,27 @@
             }
             nameTd.appendChild(link);
 
+            const size = entry.isDirectory ? '—' : formatSize(entry.sizeBytes);
+            const timestamp = fileTimestamp(entry);
+            const details = document.createElement('div');
+            details.className = 'file-details';
+            if (timestamp)
+              details.appendChild(renderTimestamp(timestamp));
+            if (!entry.isDirectory) {
+              const sizeDetail = document.createElement('span');
+              sizeDetail.textContent = size;
+              details.appendChild(sizeDetail);
+            }
+            nameTd.appendChild(details);
+
             const sizeTd = document.createElement('td');
-            sizeTd.className = 'num';
-            sizeTd.textContent = entry.isDirectory ? '—' : formatSize(entry.sizeBytes);
+            sizeTd.className = 'num file-size';
+            sizeTd.textContent = size;
 
             const dateTd = document.createElement('td');
-            dateTd.textContent = formatDate(entry.lastModifiedMs);
+            dateTd.className = 'file-time';
+            if (timestamp)
+              dateTd.appendChild(renderTimestamp(timestamp));
 
             const delTd = document.createElement('td');
             delTd.className = 'actions';

@@ -182,6 +182,8 @@
     <string name="pref_cloud_backup_pause">暂停备份</string>
     <string name="pref_cloud_backup_save_error">无法安全保存备份设置。</string>
     <string name="pref_drive_backup">Google 云端硬盘备份</string>
+    <string name="pref_drive_remove_local">备份后删除手机副本</string>
+    <string name="pref_drive_remove_local_summary">新录像的云端副本通过验证后释放手机存储空间。待上传的录像仍保留在手机上。</string>
     <string name="pref_drive_help">连接 Google 云端硬盘后，关闭 Wi-Fi 并将测试文件加入队列，然后恢复 Wi-Fi。应用会在验证后删除测试文件。随后可按当前画质上传新录像。应用每天永久删除录制时间超过 15 天的云端录像。</string>
     <string name="pref_drive_connect">连接 Google 云端硬盘</string>
     <string name="pref_drive_test">将测试文件加入队列</string>

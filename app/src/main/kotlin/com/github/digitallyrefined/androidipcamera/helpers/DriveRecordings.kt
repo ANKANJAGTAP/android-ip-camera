@@ -21,6 +21,7 @@ import java.util.UUID
 internal class DriveRecordings(private val context: Context) {
     private val settings = settings(context)
     private val pending = pending(context)
+    private val archive = DriveArchive(context)
 
     suspend fun uploadLoop() {
         if (!DriveAuthorization.supported) return
@@ -28,15 +29,18 @@ internal class DriveRecordings(private val context: Context) {
         var accessToken: String? = null
         var checkedToken: String? = null
         var checkedAccount: String? = null
+        var catalogAt = 0L
+        var cleanupRetryAt = 0L
         while (true) {
             delay(if (failures == 0) 3_000L else minOf(5_000L shl failures, 120_000L))
             val camera = settings.getString(CAMERA_ID, null) ?: continue
             val account = settings.getString(ACCOUNT, null) ?: continue
             val now = System.currentTimeMillis()
             val enabled = settings.getLong(ENABLED_SINCE, 0L) > 0
-            val cleanupDue = now - settings.getLong(LAST_CLEANUP, 0L) >= DAY_MS
+            val cleanupDue = now >= cleanupRetryAt && now - settings.getLong(LAST_CLEANUP, 0L) >= DAY_MS
+            val catalogDue = now >= catalogAt
             val next = oldest(now, enabled)
-            if (next == null && !cleanupDue) {
+            if (next == null && !cleanupDue && !catalogDue) {
                 state(if (enabled) "idle" else "paused")
                 failures = 0
                 continue
@@ -81,8 +85,26 @@ internal class DriveRecordings(private val context: Context) {
                 }
                 val root = client.ensureFolder(camera, "Camera Recordings - ${Build.MODEL}", "root")
                 if (cleanupDue) {
-                    client.prune(root, camera, now - RETENTION_MS, ::checkConnection)
-                    check(settings.edit().putLong(LAST_CLEANUP, now).commit())
+                    try {
+                        client.prune(root, camera, now - RETENTION_MS, ::checkConnection)
+                        check(settings.edit().putLong(LAST_CLEANUP, now).commit())
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Scheduled retention must not hold up an otherwise valid upload.
+                        cleanupRetryAt = now + CATALOG_INTERVAL_MS
+                    }
+                }
+                if (catalogDue) {
+                    catalogAt = now + CATALOG_INTERVAL_MS
+                    try {
+                        check(archive.replace(client.archive(root, camera, now - RETENTION_MS)))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Keep the last good listing during temporary Drive failures.
+                        catalogAt = now + 30_000L
+                    }
                 }
                 if (next != null) {
                     state(if (next.path == TEST_PATH) "testing" else "uploading")
@@ -115,14 +137,16 @@ internal class DriveRecordings(private val context: Context) {
 
     private fun oldest(now: Long, enabled: Boolean): Entry? {
         val entries = pending.all.mapNotNull { (path, value) -> Entry.read(path, value as? String) }
-        val expired = entries.filter { it.path != TEST_PATH && it.capturedAt <= now - RETENTION_MS }
+        val expired = if (localCleanupEnabled(context)) emptyList() else
+            entries.filter { it.path != TEST_PATH && it.capturedAt <= now - RETENTION_MS }
         if (expired.isNotEmpty()) {
             val erase = pending.edit()
             expired.forEach { erase.remove(it.path) }
             check(erase.commit())
         }
         return entries.firstOrNull { it.path == TEST_PATH }
-            ?: entries.filter { enabled && it.capturedAt > now - RETENTION_MS }.minByOrNull { it.capturedAt }
+            ?: entries.filter { enabled && it.capturedAt > now - RETENTION_MS && it.retryAt <= now }
+                .minByOrNull { it.capturedAt }
     }
 
     private fun upload(client: DriveBackupClient, root: String, camera: String, entry: Entry, stillWanted: () -> Unit) {
@@ -134,42 +158,65 @@ internal class DriveRecordings(private val context: Context) {
             val recording = RecordingsHelper.open(context, entry.path)
             if (recording == null || recording.sizeBytes <= 0) {
                 recording?.stream?.close()
-                val missing = settings.getInt(MISSING, 0) + 1
-                settings.edit().putInt(MISSING, missing).apply()
+                if (archive.get(entry.path)?.id != entry.progress?.id || entry.progress == null) {
+                    val missing = settings.getInt(MISSING, 0) + 1
+                    settings.edit().putInt(MISSING, missing).apply()
+                }
                 check(pending.edit().remove(entry.path).commit())
                 return
             }
             DriveBackupClient.Source(recording.sizeBytes, recording.stream)
         }
-        source.stream.use {
-            val id = if (entry.uploaded) {
-                requireNotNull(entry.progress).id
-            } else {
+        val uploaded = source.stream.use {
+            if (entry.uploaded && isTest) null else {
                 val parent = if (isTest) root else client.ensureFolder(camera, entry.day(), root)
-                val result = client.upload(
+                client.upload(
                     parent, camera, entry.path.substringAfterLast('/'),
                     if (isTest) "application/octet-stream" else "video/mp4",
                     entry.capturedAt, source, entry.progress,
                     save = { save(pending, entry.copy(progress = it)) },
                     stillWanted = stillWanted,
                 )
-                result.getString("id").also { fileId ->
-                    if (fixture != null) {
-                        val checksum = MessageDigest.getInstance("MD5").digest(fixture).joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
-                        check(result.optString("md5Checksum") == checksum) { "Drive test checksum did not match" }
-                        save(pending, entry.copy(progress = DriveBackupClient.Upload(fileId), uploaded = true))
-                    }
+            }
+        }
+
+        if (fixture != null) {
+            val id = uploaded?.getString("id") ?: requireNotNull(entry.progress).id
+            if (uploaded != null) {
+                val checksum = MessageDigest.getInstance("MD5").digest(fixture)
+                    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                check(uploaded.optString("md5Checksum") == checksum) { "Drive test checksum did not match" }
+                save(pending, entry.copy(progress = DriveBackupClient.Upload(id), uploaded = true))
+            }
+            client.delete(id)
+            check(settings.edit().putBoolean(TEST_PASSED, true).commit())
+        } else {
+            val file = requireNotNull(uploaded)
+            val clip = requireNotNull(DriveArchive.Clip.create(
+                entry.path, file.getString("id"), entry.capturedAt, source.length,
+            ))
+            check(archive.save(clip)) { "Could not save the Drive clip in Recordings" }
+            if (canRemove(clip)) {
+                val result = RecordingsHelper.removeVerifiedPrivateClip(
+                    context, clip, file.optString("md5Checksum"),
+                ) {
+                    stillWanted()
+                    canRemove(clip)
+                }
+                if (result == RecordingsHelper.DeleteResult.FAILED) {
+                    val queued = Entry.read(entry.path, pending.getString(entry.path, null)) ?: entry
+                    save(pending, queued.copy(retryAt = System.currentTimeMillis() + CATALOG_INTERVAL_MS))
+                    return
                 }
             }
-
-            if (isTest) {
-                client.delete(id)
-                check(settings.edit().putBoolean(TEST_PASSED, true).commit())
-            } else {
-                settings.edit().putLong(LAST_UPLOADED, System.currentTimeMillis()).apply()
-            }
-            check(pending.edit().remove(entry.path).commit())
+            settings.edit().putLong(LAST_UPLOADED, System.currentTimeMillis()).apply()
         }
+        check(pending.edit().remove(entry.path).commit())
+    }
+
+    private fun canRemove(clip: DriveArchive.Clip): Boolean {
+        val since = settings.getLong(REMOVE_LOCAL_SINCE, 0L)
+        return since in 1..clip.capturedAt && clip.capturedAt > System.currentTimeMillis() - RETENTION_MS
     }
 
     private fun state(value: String) {
@@ -181,12 +228,14 @@ internal class DriveRecordings(private val context: Context) {
         val capturedAt: Long,
         val progress: DriveBackupClient.Upload? = null,
         val uploaded: Boolean = false,
+        val retryAt: Long = 0L,
     ) {
         fun day() = path.substringBeforeLast('/').replace('/', '-')
 
         fun json() = JSONObject().put("capturedAt", capturedAt).apply {
             progress?.let { put("fileId", it.id); put("session", it.session) }
             if (uploaded) put("uploaded", true)
+            if (retryAt > 0L) put("retryAt", retryAt)
         }.toString()
 
         companion object {
@@ -196,13 +245,14 @@ internal class DriveRecordings(private val context: Context) {
                 val progress = json.optString("fileId").takeIf { it.isNotEmpty() }?.let {
                     DriveBackupClient.Upload(it, json.optString("session").takeIf(String::isNotEmpty))
                 }
-                Entry(path, json.getLong("capturedAt"), progress, json.optBoolean("uploaded"))
+                Entry(path, json.getLong("capturedAt"), progress, json.optBoolean("uploaded"), json.optLong("retryAt"))
             }.getOrNull()
         }
     }
 
     companion object {
         private const val DAY_MS = 24L * 60 * 60 * 1000
+        private const val CATALOG_INTERVAL_MS = 5 * 60_000L
         internal const val RETENTION_MS = 15 * DAY_MS
         private const val ACCOUNT = "account"
         private const val EMAIL = "email"
@@ -211,6 +261,7 @@ internal class DriveRecordings(private val context: Context) {
         private const val TEST_PASSED = "test_passed"
         private const val TEST_BYTES = 5 * 1024 * 1024
         private const val ENABLED_SINCE = "enabled_since"
+        private const val REMOVE_LOCAL_SINCE = "remove_local_since"
         private const val LAST_CLEANUP = "last_cleanup"
         private const val LAST_UPLOADED = "last_uploaded"
         private const val MISSING = "missing"
@@ -226,6 +277,14 @@ internal class DriveRecordings(private val context: Context) {
         fun missing(context: Context) = settings(context).getInt(MISSING, 0)
         fun queued(context: Context) = pending(context).all.keys.count { it != TEST_PATH }
         fun lastUpload(context: Context) = settings(context).getLong(LAST_UPLOADED, 0L)
+        fun localCleanupEnabled(context: Context) = settings(context).getLong(REMOVE_LOCAL_SINCE, 0L) > 0L
+
+        fun setLocalCleanup(context: Context, remove: Boolean) {
+            require(!remove || connected(context) && testPassed(context) && enabled(context))
+            if (remove == localCleanupEnabled(context)) return
+            val since = if (remove) System.currentTimeMillis() else 0L
+            check(settings(context).edit().putLong(REMOVE_LOCAL_SINCE, since).commit())
+        }
 
         fun dashboardStatus(context: Context) = JSONObject().apply {
             put("provider", "drive")

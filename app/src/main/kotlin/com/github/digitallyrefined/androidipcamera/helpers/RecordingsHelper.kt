@@ -18,6 +18,7 @@ import com.github.digitallyrefined.androidipcamera.BuildConfig
 import com.github.digitallyrefined.androidipcamera.PreUnlockCamera
 import java.io.File
 import java.io.InputStream
+import java.security.MessageDigest
 
 /**
  * Read/delete access to the recordings folder that [LocalRecorder] writes to.
@@ -97,6 +98,7 @@ object RecordingsHelper {
      * is never deleted. Returns the number of files deleted.
      */
     fun trimOldest(context: Context, limitPercent: Int, activePath: () -> String? = { null }): Int {
+        if (DriveRecordings.localCleanupEnabled(context)) return 0
         val usage = storageUsage(context) ?: return 0
         if (!shouldTrim(usage.totalBytes, usage.availableBytes, limitPercent)) return 0
         var deleted = 0
@@ -194,6 +196,38 @@ object RecordingsHelper {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> deleteMediaStore(context, normalized)
             else -> deleteLegacy(normalized)
         }
+    }
+
+    /** Only delete finalized app-private files with identical bytes to the confirmed Drive copy. */
+    internal fun removeVerifiedPrivateClip(
+        context: Context,
+        clip: DriveArchive.Clip,
+        expectedMd5: String,
+        stillWanted: () -> Boolean,
+    ): DeleteResult {
+        if (!expectedMd5.matches(Regex("[0-9a-fA-F]{32}"))) return DeleteResult.FAILED
+        val root = privateRoot(context)?.canonicalFile ?: return DeleteResult.FAILED
+        val file = File(root, clip.path).canonicalFile
+        if (!file.path.startsWith(root.path + File.separator)) return DeleteResult.FAILED
+        if (!file.exists()) return DeleteResult.NOT_FOUND
+        if (!file.isFile || file.length() != clip.size) return DeleteResult.FAILED
+        val before = android.system.Os.stat(file.path)
+        val md5 = MessageDigest.getInstance("MD5")
+        file.inputStream().use { stream ->
+            val buffer = ByteArray(128 * 1024)
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                md5.update(buffer, 0, count)
+            }
+        }
+        val checksum = md5.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        if (!checksum.equals(expectedMd5, ignoreCase = true) || !stillWanted()) return DeleteResult.FAILED
+        val after = android.system.Os.stat(file.path)
+        if (before.st_ino != after.st_ino || before.st_dev != after.st_dev || before.st_size != after.st_size ||
+            before.st_mtime != after.st_mtime || before.st_ctime != after.st_ctime
+        ) return DeleteResult.FAILED
+        return if (file.delete()) DeleteResult.DELETED else DeleteResult.FAILED
     }
 
     /**

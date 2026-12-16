@@ -179,15 +179,30 @@ class FileManager(
 
     /** Serves one folder listing as JSON; assets/files.html renders it client-side. */
     private fun serveFilesJson(writer: PrintWriter, outputStream: OutputStream, dir: String) {
-        val entries = JSONArray().apply {
-            RecordingsHelper.list(context, dir).forEach { entry ->
-                put(JSONObject().apply {
-                    put("name", entry.name)
-                    put("isDirectory", entry.isDirectory)
-                    put("sizeBytes", entry.sizeBytes)
-                    put("lastModifiedMs", entry.lastModifiedMs)
-                })
+        val local = RecordingsHelper.list(context, dir).associateBy { it.name }
+        val prefix = if (dir.isEmpty()) "" else "$dir/"
+        val cloud = DriveArchive(context).clips(System.currentTimeMillis() - DriveRecordings.RETENTION_MS)
+            .filter { it.path.startsWith(prefix) }
+            .groupBy { it.path.removePrefix(prefix).substringBefore('/') }
+        val items = (local.keys + cloud.keys).map { name ->
+            val phone = local[name]
+            val fromDrive = cloud[name]?.firstOrNull { it.path == prefix + name }
+            val isDirectory = phone?.isDirectory ?: (fromDrive == null)
+            JSONObject().apply {
+                put("name", name)
+                put("isDirectory", isDirectory)
+                put("local", phone != null)
+                put("sizeBytes", phone?.sizeBytes ?: fromDrive?.size ?: 0L)
+                put("lastModifiedMs", phone?.lastModifiedMs ?: fromDrive?.capturedAt ?: 0L)
+                if (!isDirectory && fromDrive != null) put("driveUrl", fromDrive.url)
             }
+        }.sortedWith(
+            compareByDescending<JSONObject> { it.getBoolean("isDirectory") }
+                .thenByDescending { if (it.getBoolean("isDirectory")) 0L else it.getLong("lastModifiedMs") }
+                .thenByDescending { it.getString("name") }
+        )
+        val entries = JSONArray().apply {
+            items.forEach { put(it) }
         }
         val json = JSONObject().apply {
             put("folder", RecordingsHelper.folderLabel(context))

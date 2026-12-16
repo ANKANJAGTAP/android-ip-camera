@@ -89,6 +89,13 @@
         color: #007AFF;
       }
 
+      .drive-link {
+        display: table;
+        margin-top: 5px;
+        font-size: 0.8rem;
+        line-height: 1.55;
+      }
+
       button.download {
         margin-right: 8px;
       }
@@ -342,20 +349,34 @@
           const entries = Array.isArray(data.entries) ? data.entries : [];
           for (const entry of entries) {
             const tr = document.createElement('tr');
+            const onPhone = entry.local !== false;
 
             const nameTd = document.createElement('td');
-            const link = document.createElement('a');
+            const link = document.createElement(entry.isDirectory || onPhone ? 'a' : 'span');
             if (entry.isDirectory) {
               link.className = 'dir';
               link.href = dirUrl(joinPath(currentDir, entry.name));
               link.innerHTML = FILE_ICONS.folder;
               link.appendChild(document.createTextNode(entry.name));
-            } else {
+            } else if (onPhone) {
               link.href = fileUrl(joinPath(currentDir, entry.name));
               link.textContent = entry.name;
               link.setAttribute('target', '_blank');
+              link.rel = 'noopener noreferrer';
+            } else {
+              link.textContent = entry.name;
             }
             nameTd.appendChild(link);
+            if (entry.driveUrl) {
+              const driveLink = document.createElement('a');
+              driveLink.className = 'drive-link';
+              driveLink.href = entry.driveUrl;
+              driveLink.target = '_blank';
+              driveLink.rel = 'noopener noreferrer';
+              driveLink.textContent = 'Open in Drive';
+              driveLink.setAttribute('aria-label', 'Open ' + entry.name + ' in Google Drive');
+              nameTd.appendChild(driveLink);
+            }
 
             const size = entry.isDirectory ? '—' : formatSize(entry.sizeBytes);
             const timestamp = fileTimestamp(entry);
@@ -381,7 +402,7 @@
 
             const delTd = document.createElement('td');
             delTd.className = 'actions';
-            if (!entry.isDirectory) {
+            if (!entry.isDirectory && onPhone) {
               // The file link plays inline; this button saves it explicitly.
               const downloadBtn = document.createElement('button');
               downloadBtn.type = 'button';
@@ -393,7 +414,7 @@
                 downloadFile(joinPath(currentDir, entry.name), entry.name);
               delTd.appendChild(downloadBtn);
             }
-            if (!readOnly) {
+            if (!readOnly && onPhone) {
               const btn = document.createElement('button');
               btn.type = 'button';
               btn.title = 'Delete';

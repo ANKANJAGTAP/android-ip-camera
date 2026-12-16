@@ -147,6 +147,27 @@ internal class DriveBackupClient(
             }
     }
 
+    fun archive(root: String, camera: String, cutoff: Long): List<DriveArchive.Clip> {
+        val days = find(
+            "'$root' in parents and mimeType = '$FOLDER' and ${cameraFilter(camera)}",
+            "id,name",
+        ).associate { it.getString("id") to it.getString("name") }
+        if (days.isEmpty()) return emptyList()
+        return find(
+            "mimeType = 'video/mp4' and ${cameraFilter(camera)}",
+            "id,name,size,parents,appProperties",
+        ).mapNotNull { file ->
+            val parent = file.optJSONArray("parents")?.optString(0) ?: return@mapNotNull null
+            val day = days[parent]?.takeIf { it.matches(dayName) } ?: return@mapNotNull null
+            val capturedAt = file.optJSONObject("appProperties")?.optString(CAPTURE_PROPERTY)?.toLongOrNull()
+                ?.takeIf { it > cutoff } ?: return@mapNotNull null
+            DriveArchive.Clip.create(
+                day.replace('-', '/') + "/" + file.optString("name"),
+                file.optString("id"), capturedAt, file.optLong("size", -1L)
+            )
+        }
+    }
+
     fun delete(id: String) {
         request("DELETE", "$API/files/$id").requireStatus(204, 404)
     }
@@ -219,6 +240,7 @@ internal class DriveBackupClient(
         const val CHUNK_BYTES = 4 * 1024 * 1024
         val EMPTY = ByteArray(0)
         val rangePattern = Regex("bytes=0-(\\d+)")
+        val dayName = Regex("\\d{4}-\\d{2}-\\d{2}")
 
         fun googleUrl(value: String): URL = URL(value).also {
             require(it.protocol == "https" && it.host in setOf("www.googleapis.com", "content.googleapis.com") &&

@@ -112,6 +112,32 @@ class DriveBackupClientTest {
         }
     }
 
+    @Test
+    fun listsOnlyCurrentClipsInTheCamerasArchive() {
+        withDrive({ request ->
+            val query = URLDecoder.decode(request.requestURI.rawQuery, Charsets.UTF_8)
+            assertTrue(query.contains("trashed = false") && query.contains("cameraRecordingId"))
+            if (query.contains("application/vnd.google-apps.folder")) {
+                assertTrue(query.contains("'root' in parents"))
+                request.reply(200, """{"files":[{"id":"day","name":"2026-12-15"}]}""")
+            } else {
+                request.reply(200, """
+                    {"files":[
+                      {"id":"inside","name":"clip.mp4","size":"50","parents":["day"],"appProperties":{"captureTimeMs":"200"}},
+                      {"id":"old","name":"old.mp4","size":"50","parents":["day"],"appProperties":{"captureTimeMs":"100"}},
+                      {"id":"outside","name":"other.mp4","size":"50","parents":["other"],"appProperties":{"captureTimeMs":"200"}},
+                      {"id":"invalid","name":"../bad.mp4","size":"50","parents":["day"],"appProperties":{"captureTimeMs":"200"}}
+                    ]}
+                """.trimIndent())
+            }
+        }) { client ->
+            val clip = client.archive("root", "camera", cutoff = 100).single()
+            assertEquals("2026/12/15/clip.mp4", clip.path)
+            assertEquals("https://drive.google.com/file/d/inside/view", clip.url)
+            assertEquals(50L, clip.size)
+        }
+    }
+
     private fun withDrive(handler: (HttpExchange) -> Unit, test: (DriveBackupClient) -> Unit) {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val errors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()

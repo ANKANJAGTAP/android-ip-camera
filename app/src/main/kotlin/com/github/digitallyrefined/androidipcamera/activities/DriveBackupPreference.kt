@@ -10,6 +10,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
+import androidx.preference.TwoStatePreference
 import com.github.digitallyrefined.androidipcamera.R
 import com.github.digitallyrefined.androidipcamera.helpers.DriveAuthorization
 import com.github.digitallyrefined.androidipcamera.helpers.DriveRecordings
@@ -22,6 +23,7 @@ import kotlinx.coroutines.withContext
 
 internal class DriveBackupPreference(private val fragment: PreferenceFragmentCompat) {
     private var preference: Preference? = null
+    private var localCleanup: TwoStatePreference? = null
     private var requesting = false
     private val consent = fragment.registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
@@ -35,8 +37,16 @@ internal class DriveBackupPreference(private val fragment: PreferenceFragmentCom
 
     fun bind(pref: Preference) {
         pref.isVisible = DriveAuthorization.supported
+        localCleanup = fragment.findPreference("drive_remove_local")
+        localCleanup?.isVisible = false
         if (!pref.isVisible) return
         preference = pref
+        localCleanup?.setOnPreferenceChangeListener { _, value ->
+            val context = fragment.requireContext()
+            val remove = value as Boolean
+            runAction { withContext(Dispatchers.IO) { DriveRecordings.setLocalCleanup(context, remove) } }
+            false
+        }
         refresh()
         pref.setOnPreferenceClickListener {
             if (!requesting) showOptions()
@@ -123,6 +133,11 @@ internal class DriveBackupPreference(private val fragment: PreferenceFragmentCom
         val context = fragment.context ?: return
         val state = DriveRecordings.status(context)
         val enabled = DriveRecordings.enabled(context)
+        val cleanupEnabled = DriveRecordings.localCleanupEnabled(context)
+        localCleanup?.apply {
+            isVisible = enabled && DriveRecordings.testPassed(context) || cleanupEnabled
+            isChecked = cleanupEnabled
+        }
         val label = when {
             !DriveRecordings.connected(context) -> R.string.pref_drive_disconnected
             state == "needs_consent" -> R.string.pref_drive_needs_consent

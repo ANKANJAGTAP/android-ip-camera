@@ -146,6 +146,12 @@
             android:title="@string/pref_drive_backup"
             android:persistent="false"
             app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat
+            android:key="drive_remove_local"
+            android:title="@string/pref_drive_remove_local"
+            android:summary="@string/pref_drive_remove_local_summary"
+            android:persistent="false"
+            app:iconSpaceReserved="false" />
         <Preference
             android:key="reset_recording_storage"
             android:title="@string/pref_reset_recording_storage"

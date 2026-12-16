@@ -5623,6 +5623,15 @@ class StreamingService : LifecycleService() {
             if (localRecorder?.isRecording == true) return Triple(false, "409 Conflict",
                 """{"error":"already_recording","message":"Recording is already in progress","uri":"${localRecorder?.recordingLocation() ?: ""}"}"""
             )
+            if (DriveRecordings.localCleanupEnabled(this)) {
+                val limit = motionMonitor?.storageLimitPercent ?: MotionMonitor.DEFAULT_STORAGE_LIMIT_PERCENT
+                val usage = RecordingsHelper.storageUsage(this)
+                if (usage != null && RecordingsHelper.shouldTrim(usage.totalBytes, usage.availableBytes, limit)) {
+                    return Triple(false, "507 Insufficient Storage",
+                        """{"error":"storage_full","message":"Recording has paused at the storage limit. Waiting for verified Drive uploads to free space."}"""
+                    )
+                }
+            }
 
             // Make the camera deliver frames and initialize the H.264 encoder even with no viewers
             // connected; cleared once localRecorder takes over (or the start fails).

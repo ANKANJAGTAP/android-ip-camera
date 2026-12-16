@@ -196,17 +196,99 @@ function render() {
   showState(connection);
 }
 
+// ---- Theft alarm notifications on this device ----
+// The camera that serves this app provides the key; paired cameras share it, so one subscription
+// receives alerts from both. Each signed-in camera is told about the subscription through its frame.
+const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && isSecureContext;
+let pushSubscription = null;
+let toastTimer = null;
+let alertsAsked = false;
+
+function toast(text) {
+  el('toast').textContent = text;
+  el('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el('toast').hidden = true; }, 6000);
+}
+
+function bytesFromB64url(text) {
+  const padded = text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - text.length % 4) % 4);
+  return Uint8Array.from(atob(padded), c => c.charCodeAt(0));
+}
+
+function b64urlFromBytes(buffer) {
+  return btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function ensureSubscription(ask) {
+  if (!pushSupported) return null;
+  if (Notification.permission !== 'granted') {
+    if (!ask || await Notification.requestPermission() !== 'granted') return null;
+  }
+  const response = await fetch('/pwa/push-key', { cache: 'no-store' });
+  if (!response.ok) throw new Error('This camera has no alert key yet');
+  const { key } = await response.json();
+  const registration = await navigator.serviceWorker.ready;
+  let subscription = await registration.pushManager.getSubscription();
+  const current = subscription?.options?.applicationServerKey;
+  if (subscription && (!current || b64urlFromBytes(current) !== key)) {
+    await subscription.unsubscribe().catch(() => {});
+    subscription = null;
+  }
+  subscription ||= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytesFromB64url(key) });
+  pushSubscription = { subscription: subscription.toJSON(), key };
+  el('alerts').setAttribute('aria-pressed', 'true');
+  return pushSubscription;
+}
+
+function sharePush(connection) {
+  if (!pushSubscription) return;
+  connection.frame.contentWindow?.postMessage({ type: 'viewer-push', ...pushSubscription }, connection.origin);
+}
+
+el('alerts').hidden = !pushSupported;
+el('alerts').addEventListener('click', async () => {
+  try {
+    alertsAsked = true;
+    if (!(await ensureSubscription(true))) {
+      toast('Notifications are blocked for Camera Viewer. Allow them in this browser\'s site settings, then tap the bell again.');
+      return;
+    }
+    toast('Turning on theft alarm alerts…');
+    for (const connection of connections.values()) sharePush(connection);
+  } catch {
+    toast('Could not turn on alerts. Check the connection to the camera and try again.');
+  }
+});
+
 window.addEventListener('message', event => {
   const connection = connections.get(event.origin);
   if (!connection || event.source !== connection.frame.contentWindow) return;
   if (event.data?.type === 'camera-ready') {
     tell(connection, connection.origin === selected);
+    sharePush(connection);
   } else if (event.data?.type === 'camera-remembered') {
     storeLogin(connection.origin, event.data.token);
   } else if (event.data?.type === 'camera-state' && Object.hasOwn(states, event.data.state)) {
     setState(connection, event.data.state);
+    if (event.data.state === 'online') sharePush(connection);
+  } else if (event.data?.type === 'camera-push' && alertsAsked) {
+    const name = devices.find(device => device.origin === connection.origin)?.name || 'this camera';
+    if (event.data.result === 'added') {
+      toast('Alerts are on for this device. ' + name + ' sends them to ' + (event.data.subscribers || 1) + ' device(s).');
+    } else if (event.data.result === 'wrong_key') {
+      toast(name + ' is not paired with the camera this app came from. Pair them under Theft alarm to get its alerts.');
+    } else {
+      toast('Could not turn on alerts for ' + name + '. Try again.');
+    }
   }
 });
+
+if (pushSupported && Notification.permission === 'granted') {
+  ensureSubscription(false).then(() => {
+    for (const connection of connections.values()) sharePush(connection);
+  }).catch(() => {});
+}
 
 function editDevice(origin, useLocal = false) {
   const device = devices.find(item => item.origin === origin);

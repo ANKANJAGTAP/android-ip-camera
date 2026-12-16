@@ -215,6 +215,18 @@ class StreamingService : LifecycleService() {
     /** Software siren and its optional auto-stop timer. */
     private val siren = SirenPlayer()
     private var sirenStopJob: kotlinx.coroutines.Job? = null
+    private var theftGuard: TheftGuard? = null
+    private var strobeJob: kotlinx.coroutines.Job? = null
+    private var torchBeforeStrobe = false
+    /** Set by the theft alarm: close the current clip now so it uploads without waiting. */
+    @Volatile private var cutClipRequested = false
+    // Theft alarm photos come from frames already flowing, never from a shutter: a Camera1 still
+    // pauses the preview and would leave gaps in the alarm video.
+    @Volatile private var evidenceWanted = false
+    @Volatile private var evidenceNv21: ByteArray? = null
+    @Volatile private var evidenceWidth = 0
+    @Volatile private var evidenceHeight = 0
+    @Volatile private var evidenceAt = 0L
     /** On-demand object-detection model and its single-flight inference worker. */
     private val objectModelStore by lazy {
         ModelStore(this, ModelStore.OBJECT_DETECTION) { MlDetectionState.objectModel = it }
@@ -378,6 +390,8 @@ class StreamingService : LifecycleService() {
     private val shutdownReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != Intent.ACTION_SHUTDOWN) return
+            // The paired camera should not raise the theft alarm for a planned restart.
+            theftGuard?.sendBye()
             Log.i(TAG, "Phone is shutting down; saving the current recording")
             recordLog(AppLogSource.SERVICE, "Shutdown: saving the current recording")
             stopContinuousRecording()
@@ -654,6 +668,17 @@ class StreamingService : LifecycleService() {
         }
         lifecycleScope.launch(Dispatchers.IO) { CloudRecordings(this@StreamingService).uploadLoop() }
         lifecycleScope.launch(Dispatchers.IO) { DriveRecordings(this@StreamingService).uploadLoop() }
+        theftGuard = TheftGuard(this, object : TheftGuard.Outputs {
+            override fun soundAlarm(seconds: Int) = launchMain { startAlarmOutputs(seconds) }
+            override fun stopAlarm() = launchMain { stopAlarmOutputs() }
+            override fun cutClip() { cutClipRequested = true }
+            override fun photo(): ByteArray? = evidencePhoto()
+            override fun photosWanted(wanted: Boolean) {
+                evidenceWanted = wanted
+                if (!wanted) evidenceNv21 = null
+            }
+            override fun log(message: String) = recordLog(AppLogSource.SERVICE, message)
+        }).also { it.start() }
         // A clip cut off when the app was last stopped mid-recording can never play or upload. The
         // second pass catches the one written seconds before the stop, which the first skips.
         lifecycleScope.launch(Dispatchers.IO) {
@@ -709,6 +734,8 @@ class StreamingService : LifecycleService() {
     override fun onDestroy() {
         super.onDestroy()
         recordLog(AppLogSource.SERVICE, "Service destroyed")
+        theftGuard?.stop()
+        theftGuard = null
         try { unregisterReceiver(shutdownReceiver) } catch (_: Exception) {}
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
             try { unregisterReceiver(notificationChannelReceiver) } catch (_: Exception) {}
@@ -962,6 +989,59 @@ class StreamingService : LifecycleService() {
             sirenStopJob = null
             siren.stop()
         }
+    }
+
+    /**
+     * One theft alarm photo from the live video, upright and cropped like a snapshot. Never triggers a
+     * shutter, so recording is not interrupted; null when no recent frame is available.
+     */
+    private fun evidencePhoto(): ByteArray? {
+        val raw = when (val live = backend) {
+            is CameraXCapture -> live.latestFrameJpeg()
+            null -> null
+            else -> evidenceNv21?.takeIf { SystemClock.elapsedRealtime() - evidenceAt < 3_000 }
+                ?.let { runCatching { convertNV21toJPEG(it, evidenceWidth, evidenceHeight, 85) }.getOrNull() }
+        }
+        if (raw != null) {
+            val rotate = readRotatePref()
+            val stream = desiredSize()
+            val (preCropW, preCropH) = CameraGlPipe.frameSize(stream.width, stream.height, quantizedRotation(rotate))
+            return runCatching {
+                transformSnapshot(
+                    raw, rotate, readMirrorPref(), readCropPref(),
+                    cropAspectWidth = preCropW, cropAspectHeight = preCropH, scaleWidth = 0, scaleHeight = 0,
+                )
+            }.getOrNull() ?: raw
+        }
+        if (nightModeEnabled && nightCaptureReady) snapshotNightStill()?.let { return it }
+        return mjpegStreamingEncoder?.lastFrameFresh(3_000)
+    }
+
+    /** Theft alarm: siren and a flashing torch for [seconds]; the torch then returns to how it was. */
+    private fun startAlarmOutputs(seconds: Int) {
+        setSiren(true)
+        armSirenAutoStop(seconds)
+        if (strobeJob?.isActive != true) torchBeforeStrobe = deviceTorchOn || (backend?.getTorch() == true)
+        strobeJob?.cancel()
+        strobeJob = lifecycleScope.launch(Dispatchers.Main) {
+            val end = SystemClock.elapsedRealtime() + seconds * 1000L
+            var on = false
+            try {
+                while (isActive && SystemClock.elapsedRealtime() < end) {
+                    on = !on
+                    runCatching { applyTorch(on) }
+                    delay(300)
+                }
+            } finally {
+                runCatching { applyTorch(torchBeforeStrobe) }
+            }
+        }
+    }
+
+    private fun stopAlarmOutputs() {
+        setSiren(false)
+        strobeJob?.cancel()
+        strobeJob = null
     }
 
     private fun armSirenAutoStop(seconds: Int) {
@@ -2722,6 +2802,12 @@ class StreamingService : LifecycleService() {
         // Read on every frame, so an MJPEG viewer joining a session started for motion detection is fed too.
         // Both skip frames they have no use for (no MJPEG viewer, motion detection off).
         val onFrame = { nv21: ByteArray ->
+            if (evidenceWanted && SystemClock.elapsedRealtime() - evidenceAt > 500) {
+                evidenceNv21 = nv21.copyOf()
+                evidenceWidth = cap.chosenW
+                evidenceHeight = cap.chosenH
+                evidenceAt = SystemClock.elapsedRealtime()
+            }
             CameraLightMeter.reportNv21Luma(nv21, cap.chosenW, cap.chosenH)
             mjpegStreamingEncoder?.processNv21Frame(nv21, cap.chosenW, cap.chosenH)
             motionMonitor?.processNv21Frame(nv21, cap.chosenW, cap.chosenH)
@@ -4882,6 +4968,16 @@ class StreamingService : LifecycleService() {
                 val torchOn = deviceTorchOn || (backend?.getTorch() == true)
                 if (torchOn) launchMain { applyTorch(true) }
             }
+            "guard_armed" -> {
+                val next = when (value.trim().lowercase()) {
+                    "on", "true", "1" -> true
+                    "off", "false", "0" -> false
+                    else -> return
+                }
+                theftGuard?.setArmed(next)
+            }
+            "guard_alarm" -> if (value.trim().lowercase() in setOf("stop", "off", "0")) theftGuard?.stopAlarm()
+            "guard_test" -> theftGuard?.sendTest()
             "siren" -> {
                 val next = when (value.trim().lowercase()) {
                     "on", "true", "1", "start" -> true
@@ -5977,6 +6073,7 @@ class StreamingService : LifecycleService() {
                     // recreation) instead of sleeping through the rest of the segment and leaving
                     // continuous recording stopped until the timer expires.
                     while (waited < remaining &&
+                        !cutClipRequested &&
                         isActive &&
                         continuousRecordingJob === self &&
                         stillWanted() &&
@@ -6021,6 +6118,8 @@ class StreamingService : LifecycleService() {
                             }
                         }
                     }
+                    // A theft alarm asked for the clip now: the code below closes it and opens the next.
+                    cutClipRequested = false
                     if (!isActive || continuousRecordingJob !== self) {
                         if (localRecorder === recorder) stopRecordingInternal()
                         break

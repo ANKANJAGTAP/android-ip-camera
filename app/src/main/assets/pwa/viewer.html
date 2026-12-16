@@ -21,6 +21,7 @@
     <symbol id="i-install" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></symbol>
     <symbol id="i-retry" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></symbol>
     <symbol id="i-camera" viewBox="0 0 24 24"><path d="M15 10l5-3v10l-5-3M3 7h12v10H3z"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol>
   </svg>
 
   <header class="app-bar">
@@ -32,6 +33,9 @@
       </button>
       <button id="edit" class="icon-button" type="button" title="Manage camera" aria-label="Manage camera" hidden>
         <svg aria-hidden="true"><use href="#i-gear"/></svg><span class="label">Manage</span>
+      </button>
+      <button id="alerts" class="icon-button" type="button" title="Theft alarm alerts on this device" aria-label="Theft alarm alerts on this device" aria-pressed="false" hidden>
+        <svg aria-hidden="true"><use href="#i-bell"/></svg><span class="label">Alerts</span>
       </button>
       <button id="install" class="icon-button" type="button" title="Install app" aria-label="Install app">
         <svg aria-hidden="true"><use href="#i-install"/></svg><span class="label">Install</span>
@@ -61,6 +65,8 @@
       </div>
     </section>
   </main>
+
+  <p id="toast" class="toast" role="status" hidden></p>
 
   <dialog id="device-dialog" aria-labelledby="device-heading">
     <form id="device-form">

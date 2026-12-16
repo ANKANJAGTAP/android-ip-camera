@@ -16,6 +16,17 @@
     </PreferenceCategory>
 
     <PreferenceCategory
+        android:title="@string/pref_guard_category"
+        app:iconSpaceReserved="false">
+        <SwitchPreferenceCompat
+            android:key="guard_armed"
+            android:title="@string/pref_guard_armed"
+            android:summary="@string/pref_guard_armed_summary"
+            android:defaultValue="false"
+            app:iconSpaceReserved="false" />
+    </PreferenceCategory>
+
+    <PreferenceCategory
         android:title="@string/pref_auth_category"
         app:iconSpaceReserved="false">
         <SwitchPreferenceCompat

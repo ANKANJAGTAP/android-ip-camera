@@ -210,4 +210,7 @@
         <item quantity="one">%d clip queued</item>
         <item quantity="other">%d clips queued</item>
     </plurals>
+    <string name="pref_guard_category">Theft alarm</string>
+    <string name="pref_guard_armed">Armed</string>
+    <string name="pref_guard_armed_summary">Siren, flashing torch and alerts in Camera Viewer when this phone is moved, unplugged while the power is on, or the paired camera goes silent. Arming here arms both paired cameras. Power cuts never raise the alarm.</string>
 </resources>

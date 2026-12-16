@@ -287,6 +287,25 @@ dd { color: var(--muted); margin-top: 3px; }
 /* With no cameras saved yet, the bar has room for the app name. */
 .app-bar:not(:has(.device)) .brand h1 { display: block; }
 
+#alerts[aria-pressed="true"] { color: var(--accent); }
+#alerts[aria-pressed="true"] svg { fill: currentColor; }
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: max(18px, calc(var(--safe-bottom) + 12px));
+  transform: translateX(-50%);
+  z-index: 20;
+  max-width: min(92vw, 460px);
+  padding: 10px 16px;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 14px;
+  box-shadow: 0 10px 30px #000a;
+  text-align: center;
+}
+
 /* Bottom sheet dialogs on small phones */
 @media (max-width: 520px) and (min-height: 541px) {
   dialog {

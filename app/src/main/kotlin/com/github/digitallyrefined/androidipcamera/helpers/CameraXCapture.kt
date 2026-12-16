@@ -467,6 +467,9 @@ class CameraXCapture(
         }
     }
 
+    /** The newest analysis frame as a JPEG, without a shutter: theft alarm photos use this. */
+    fun latestFrameJpeg(): ByteArray? = frameFallbackJpeg()
+
     /** JPEG encoded from the latest analysis frame (if still fresh), or null. Guarantees a snapshot
      *  whenever the camera is producing frames. */
     private fun frameFallbackJpeg(): ByteArray? {

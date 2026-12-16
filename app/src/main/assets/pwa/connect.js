@@ -143,9 +143,26 @@ function signOut(token) {
   request('/pwa/logout', { method: 'POST', headers, keepalive: true }).catch(() => {});
 }
 
+// Camera Viewer asks this camera to send theft alarm alerts to the viewer's device.
+async function registerPush(data) {
+  if (!sessionPath || typeof data.key !== 'string' || typeof data.subscription?.endpoint !== 'string') return;
+  try {
+    const response = await request(sessionPath + 'guard/subscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subscription: data.subscription, key: data.key }),
+    });
+    const body = await response.json().catch(() => ({}));
+    announce('camera-push', { result: body.result || (response.ok ? 'added' : 'error'), subscribers: body.subscribers });
+  } catch {
+    announce('camera-push', { result: 'error' });
+  }
+}
+
 window.addEventListener('message', event => {
   if (event.source !== parent || event.origin !== parentOrigin) return;
   if (event.data?.type === 'viewer-signout') signOut(event.data.remembered);
+  if (event.data?.type === 'viewer-push') registerPush(event.data);
   if (event.data?.type !== 'viewer-active') return;
   if (event.data.active) activate(event.data.remembered);
   else deactivate();

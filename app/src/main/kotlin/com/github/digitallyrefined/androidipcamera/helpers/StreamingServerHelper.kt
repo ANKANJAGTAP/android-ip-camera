@@ -729,6 +729,18 @@ class StreamingServerHelper(
                 return
             }
 
+            // Public: the key Camera Viewer subscribes to theft-alarm notifications with. Not a secret.
+            if (viewerRoute == null && path == "/pwa/push-key" && httpMethod == "GET") {
+                val key = TheftGuard.current?.pushKey
+                if (key == null) {
+                    writeFixedResponse(writer, outputStream, "503 Service Unavailable", null, ByteArray(0))
+                } else {
+                    writeFixedResponse(writer, outputStream, "200 OK", "application/json",
+                        JSONObject().put("key", key).toString(), "Cache-Control: no-store\r\n")
+                }
+                return
+            }
+
             val assetRequest = if (viewerRoute == null) pwaAsset(httpMethod, path) else null
             assetRequest?.let { asset ->
                 val body = context.assets.open(asset.name).use { it.readBytes() }
@@ -1289,6 +1301,38 @@ class StreamingServerHelper(
                 return
             }
 
+            // Theft alarm: notifications for this viewer device, and pairing with the other camera.
+            if (path.startsWith("/guard/") && httpMethod == "POST") {
+                val guard = TheftGuard.current
+                if (guard == null) {
+                    writeFixedResponse(writer, outputStream, "503 Service Unavailable", null, ByteArray(0))
+                    return
+                }
+                val body = readRequestBody(reader, header("Content-Length"), 8192)
+                val json = body?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
+                when (path) {
+                    "/guard/subscribe" -> {
+                        val result = guard.addSubscription(json.optJSONObject("subscription") ?: JSONObject(), json.optString("key"))
+                        val status = when (result) {
+                            TheftGuard.SubscribeResult.ADDED -> "200 OK"
+                            TheftGuard.SubscribeResult.WRONG_KEY -> "409 Conflict"
+                            TheftGuard.SubscribeResult.INVALID -> "400 Bad Request"
+                        }
+                        writeFixedResponse(writer, outputStream, status, "application/json",
+                            JSONObject().put("result", result.name.lowercase()).put("subscribers", guard.status().optInt("subscribers")).toString())
+                    }
+                    "/guard/pair/start" -> writeFixedResponse(writer, outputStream, "200 OK", "application/json",
+                        guard.startPairing().toString(), "Cache-Control: no-store\r\n")
+                    "/guard/pair/join" -> {
+                        val peer = guard.join(json.optString("code"))
+                        writeFixedResponse(writer, outputStream, if (peer != null) "200 OK" else "404 Not Found", "application/json",
+                            JSONObject().put("ok", peer != null).put("peer", peer ?: JSONObject.NULL).toString())
+                    }
+                    else -> writeFixedResponse(writer, outputStream, "404 Not Found", null, ByteArray(0))
+                }
+                return
+            }
+
             // Browser microphone packets for push-to-talk or an active call.
             if ((path == "/audio/upload" || path == "/audio/call/upload" || path == "/audio/call/end") &&
                 httpMethod == "POST"
@@ -1630,6 +1674,20 @@ class StreamingServerHelper(
         } finally {
             runCatching { socket.close() }
         }
+    }
+
+    /** A small request body of [contentLength] bytes, decoded as UTF-8; null if missing or too large. */
+    private fun readRequestBody(reader: BufferedReader, contentLength: String?, max: Int): String? {
+        val length = contentLength?.trim()?.toIntOrNull() ?: return null
+        if (length !in 0..max) return null
+        val chars = CharArray(length)
+        var read = 0
+        while (read < length) {
+            val count = reader.read(chars, read, length - read)
+            if (count <= 0) return null
+            read += count
+        }
+        return String(ByteArray(length) { chars[it].code.toByte() }, Charsets.UTF_8)
     }
 
     private fun writeTalkBytes(chunk: ByteArray): Boolean {
@@ -2258,6 +2316,7 @@ class StreamingServerHelper(
             })
             put("status", deviceStatusJson(recordStatus, batteryPercent, wifiStrength, temperatureC).apply {
                 put("charging", ChargingAlerts.status(context))
+                TheftGuard.current?.let { put("guard", it.status()) }
                 val b2 = CloudRecordings.status(context)
                 put("cloudBackup", if (DriveRecordings.connected(context) && !b2.optBoolean("enabled"))
                     DriveRecordings.dashboardStatus(context) else b2)

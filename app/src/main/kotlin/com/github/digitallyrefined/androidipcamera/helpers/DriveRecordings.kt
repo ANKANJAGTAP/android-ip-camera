@@ -22,6 +22,15 @@ internal class DriveRecordings(private val context: Context) {
     private val settings = settings(context)
     private val pending = pending(context)
     private val archive = DriveArchive(context)
+    /** Drive folder ids by parent and name, so a burst of alarm photos does not look them up each time. */
+    private val folders = HashMap<String, Pair<String, Long>>()
+
+    private fun folder(client: DriveBackupClient, camera: String, name: String, parent: String): String {
+        val key = "$parent/$name"
+        val now = System.currentTimeMillis()
+        folders[key]?.takeIf { now - it.second < FOLDER_CACHE_MS }?.let { return it.first }
+        return client.ensureFolder(camera, name, parent).also { folders[key] = it to now }
+    }
 
     suspend fun uploadLoop() {
         if (!DriveAuthorization.supported) return
@@ -31,8 +40,11 @@ internal class DriveRecordings(private val context: Context) {
         var checkedAccount: String? = null
         var catalogAt = 0L
         var cleanupRetryAt = 0L
+        var busy = false
         while (true) {
-            delay(if (failures == 0) 3_000L else minOf(5_000L shl failures, 120_000L))
+            // Straight on to the next file while the queue drains; otherwise check every 3 s.
+            delay(if (failures > 0) minOf(5_000L shl failures, 120_000L) else if (busy) 200L else 3_000L)
+            busy = false
             val camera = settings.getString(CAMERA_ID, null) ?: continue
             val account = settings.getString(ACCOUNT, null) ?: continue
             val now = System.currentTimeMillis()
@@ -83,7 +95,7 @@ internal class DriveRecordings(private val context: Context) {
                     failures = 4
                     continue
                 }
-                val root = client.ensureFolder(camera, "Camera Recordings - ${Build.MODEL}", "root")
+                val root = folder(client, camera, "Camera Recordings - ${Build.MODEL}", "root")
                 if (cleanupDue) {
                     try {
                         client.prune(root, camera, now - RETENTION_MS, ::checkConnection)
@@ -114,11 +126,13 @@ internal class DriveRecordings(private val context: Context) {
                             throw IOException("Camera uploads paused")
                         }
                     }
+                    busy = true
                 }
                 failures = 0
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                folders.clear()
                 val api = error as? DriveBackupClient.ApiError
                 if (api?.status == 401) {
                     accessToken?.let { DriveAuthorization.clearToken(context, it) }
@@ -144,9 +158,16 @@ internal class DriveRecordings(private val context: Context) {
             expired.forEach { erase.remove(it.path) }
             check(erase.commit())
         }
+        val from = settings.getLong(PRIORITY_FROM, 0L)
+        val to = settings.getLong(PRIORITY_TO, 0L)
+        fun rank(entry: Entry): Int = when {
+            entry.isPhoto -> 0
+            entry.priority || entry.capturedAt in from..to -> 1
+            else -> 2
+        }
         return entries.firstOrNull { it.path == TEST_PATH }
             ?: entries.filter { enabled && it.capturedAt > now - RETENTION_MS && it.retryAt <= now }
-                .minByOrNull { it.capturedAt }
+                .minWithOrNull(compareBy<Entry>({ rank(it) }, { it.capturedAt }))
     }
 
     private fun upload(client: DriveBackupClient, root: String, camera: String, entry: Entry, stillWanted: () -> Unit) {
@@ -169,10 +190,10 @@ internal class DriveRecordings(private val context: Context) {
         }
         val uploaded = source.stream.use {
             if (entry.uploaded && isTest) null else {
-                val parent = if (isTest) root else client.ensureFolder(camera, entry.day(), root)
+                val parent = if (isTest) root else folder(client, camera, entry.day(), root)
                 client.upload(
                     parent, camera, entry.path.substringAfterLast('/'),
-                    if (isTest) "application/octet-stream" else "video/mp4",
+                    if (isTest) "application/octet-stream" else if (entry.isPhoto) "image/jpeg" else "video/mp4",
                     entry.capturedAt, source, entry.progress,
                     save = { save(pending, entry.copy(progress = it)) },
                     stillWanted = stillWanted,
@@ -190,6 +211,10 @@ internal class DriveRecordings(private val context: Context) {
             }
             client.delete(id)
             check(settings.edit().putBoolean(TEST_PASSED, true).commit())
+        } else if (entry.isPhoto) {
+            requireNotNull(uploaded)
+            RecordingsHelper.removePrivateFile(context, entry.path)
+            settings.edit().putLong(LAST_UPLOADED, System.currentTimeMillis()).apply()
         } else {
             val file = requireNotNull(uploaded)
             val clip = requireNotNull(DriveArchive.Clip.create(
@@ -229,13 +254,17 @@ internal class DriveRecordings(private val context: Context) {
         val progress: DriveBackupClient.Upload? = null,
         val uploaded: Boolean = false,
         val retryAt: Long = 0L,
+        val priority: Boolean = false,
     ) {
+        val isPhoto: Boolean get() = path.endsWith(".jpg", ignoreCase = true)
+
         fun day() = path.substringBeforeLast('/').replace('/', '-')
 
         fun json() = JSONObject().put("capturedAt", capturedAt).apply {
             progress?.let { put("fileId", it.id); put("session", it.session) }
             if (uploaded) put("uploaded", true)
             if (retryAt > 0L) put("retryAt", retryAt)
+            if (priority) put("priority", true)
         }.toString()
 
         companion object {
@@ -245,7 +274,7 @@ internal class DriveRecordings(private val context: Context) {
                 val progress = json.optString("fileId").takeIf { it.isNotEmpty() }?.let {
                     DriveBackupClient.Upload(it, json.optString("session").takeIf(String::isNotEmpty))
                 }
-                Entry(path, json.getLong("capturedAt"), progress, json.optBoolean("uploaded"), json.optLong("retryAt"))
+                Entry(path, json.getLong("capturedAt"), progress, json.optBoolean("uploaded"), json.optLong("retryAt"), json.optBoolean("priority"))
             }.getOrNull()
         }
     }
@@ -266,7 +295,10 @@ internal class DriveRecordings(private val context: Context) {
         private const val LAST_UPLOADED = "last_uploaded"
         private const val MISSING = "missing"
         private const val STATE = "state"
-        private val localPath = Regex("\\d{4}/\\d{2}/\\d{2}/[^/]+\\.mp4", RegexOption.IGNORE_CASE)
+        private const val PRIORITY_FROM = "priority_from"
+        private const val PRIORITY_TO = "priority_to"
+        private const val FOLDER_CACHE_MS = 5 * 60_000L
+        private val localPath = Regex("\\d{4}/\\d{2}/\\d{2}/[^/]+\\.(mp4|jpg)", RegexOption.IGNORE_CASE)
 
         fun connected(context: Context) = settings(context).contains(ACCOUNT)
         fun enabled(context: Context) = settings(context).getLong(ENABLED_SINCE, 0L) > 0
@@ -322,12 +354,17 @@ internal class DriveRecordings(private val context: Context) {
             check(settings(context).edit().putLong(ENABLED_SINCE, 0L).commit())
         }
 
-        fun enqueue(context: Context, path: String, capturedAt: Long) {
+        fun enqueue(context: Context, path: String, capturedAt: Long, priority: Boolean = false) {
             if (!DriveAuthorization.supported) return
             val since = settings(context).getLong(ENABLED_SINCE, 0L)
             if (since == 0L || capturedAt < since) return
             if (!localPath.matches(path) || RecordingsHelper.normalizeRelativePath(path) != path) return
-            save(pending(context), Entry(path, capturedAt))
+            save(pending(context), Entry(path, capturedAt, priority = priority))
+        }
+
+        /** Clips captured in [from]..[to] (a theft alarm) go ahead of older recordings. */
+        fun prioritize(context: Context, from: Long, to: Long) {
+            settings(context).edit().putLong(PRIORITY_FROM, from).putLong(PRIORITY_TO, to).apply()
         }
 
         fun pendingPaths(context: Context): Set<String> {

@@ -62,6 +62,17 @@
     .charging-alert[data-state="low"] { background: #391b18; color: #ffc0b9; }
     .charging-alert[data-state="restored"] { background: #173023; color: #b8f2c9; }
     .charging-alert[data-state="backup-stopped"] { background: #391b18; color: #ffc0b9; }
+    .charging-alert[data-state="alarm"] { background: #5a1410; color: #fff; font-weight: 700; }
+
+    .guard-switch { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; font-weight: 600; cursor: pointer; }
+    .guard-switch input { width: 20px; height: 20px; margin: 0; accent-color: #e5484d; }
+    .guard-alarm { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0;
+      padding: 8px 10px; border-radius: 10px; background: #5a1410; color: #fff; font-weight: 600; }
+    .guard-alarm .btn { margin: 0; flex: none; }
+    .guard-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+    .guard-row .btn { flex: 1 1 140px; margin: 0; }
+    .guard-row input { flex: 1 1 110px; min-width: 0; margin: 0; letter-spacing: .2em; text-align: center; }
+    .guard-code { margin: 8px 0 0; font-size: 28px; font-weight: 800; letter-spacing: .25em; text-align: center; }
 
     .header h2 {
       margin: 0;
@@ -1006,6 +1017,26 @@
             <div id="torchStrengthRow" style="display:none; margin-top:10px;">
               <label for="torchStrengthSelect"><span data-i18n="camera.torchStrength"></span> <span class="val-badge" id="torchStrengthVal">--</span></label>
               <select id="torchStrengthSelect" onchange="setTorchStrength(this.value)"></select>
+            </div>
+
+            <div id="guardGroup" hidden>
+              <p class="group-title" data-i18n="guard.title"></p>
+              <label class="guard-switch"><input type="checkbox" id="guardArmed"> <span data-i18n="guard.armed"></span></label>
+              <p id="guardSummary" class="hint" style="margin:0; font-size:12px; color:#ccc"></p>
+              <div id="guardAlarm" class="guard-alarm" role="alert" hidden>
+                <span id="guardAlarmText"></span>
+                <button id="guardStopBtn" class="btn btn-action" type="button" data-i18n="guard.stop"></button>
+              </div>
+              <div class="guard-row">
+                <button id="guardTestBtn" class="btn" type="button" data-i18n="guard.test"></button>
+                <button id="guardPairBtn" class="btn" type="button" data-i18n="guard.pairShow"></button>
+              </div>
+              <p id="guardPairCode" class="guard-code" hidden></p>
+              <div class="guard-row">
+                <input id="guardJoinCode" inputmode="numeric" autocomplete="off" maxlength="6" data-i18n-placeholder="guard.codePlaceholder">
+                <button id="guardJoinBtn" class="btn" type="button" data-i18n="guard.pairJoin"></button>
+              </div>
+              <p id="guardStatus" class="hint" role="status" style="margin:6px 0 0; font-size:12px; color:#ccc"></p>
             </div>
 
             <p class="group-title" data-i18n="camera.lens"></p>
@@ -5961,6 +5992,90 @@
       updateFocusUi();
     }
 
+    // ---- Theft alarm: arming is shared by both paired cameras ----
+    function guardTime(ms) {
+      return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function updateGuard(guard) {
+      const group = getElById('guardGroup');
+      if (!group) return;
+      group.hidden = !guard || viewOnlyMode;
+      if (group.hidden) return;
+      const armed = getElById('guardArmed');
+      if (document.activeElement !== armed) armed.checked = !!guard.armed;
+      const parts = [guard.paired
+        ? t('guard.pairedWith').replace('{name}', guard.peer?.name || '') + ' (' + t(guard.peer?.online ? 'guard.peerOnline' : 'guard.peerOffline') + ')'
+        : t('guard.notPaired')];
+      parts.push(t('guard.subscribers').replace('{count}', guard.subscribers || 0));
+      if (guard.powerCut) parts.push(t('guard.powerCut'));
+      getElById('guardSummary').textContent = parts.join(' · ');
+      getElById('guardAlarm').hidden = !guard.alarmActive;
+      if (guard.alarmActive && guard.lastAlarm) {
+        getElById('guardAlarmText').textContent = t('guard.kind.' + guard.lastAlarm.kind) + ' · ' + guardTime(guard.lastAlarm.at);
+      }
+    }
+
+    function guardStatus(key, values = {}) {
+      let text = t(key);
+      for (const [name, value] of Object.entries(values)) text = text.replace('{' + name + '}', value);
+      getElById('guardStatus').textContent = text;
+    }
+
+    async function guardPost(path, body) {
+      const response = await fetch(path, {
+        method: 'POST', cache: 'no-store', credentials: 'include',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}),
+      });
+      return { ok: response.ok, body: await response.json().catch(() => ({})) };
+    }
+
+    getElById('guardArmed')?.addEventListener('change', event => {
+      sendControl('guard_armed', event.target.checked ? 'on' : 'off');
+      guardStatus(event.target.checked ? 'guard.armedNow' : 'guard.disarmedNow');
+    });
+    getElById('guardStopBtn')?.addEventListener('click', () => sendControl('guard_alarm', 'stop'));
+    getElById('guardTestBtn')?.addEventListener('click', () => {
+      sendControl('guard_test', '1');
+      guardStatus('guard.testSent');
+    });
+    let guardCodeTimer = null;
+    getElById('guardPairBtn')?.addEventListener('click', async () => {
+      try {
+        const { ok, body } = await guardPost('guard/pair/start');
+        if (!ok || !body.code) throw new Error();
+        const code = getElById('guardPairCode');
+        code.textContent = body.code;
+        code.hidden = false;
+        guardStatus('guard.codeHint', { code: body.code });
+        clearTimeout(guardCodeTimer);
+        guardCodeTimer = setTimeout(() => { code.hidden = true; }, Math.max(0, body.expiresAt - Date.now()));
+      } catch (_) {
+        guardStatus('guard.pairFailed');
+      }
+    });
+    getElById('guardJoinBtn')?.addEventListener('click', async () => {
+      const input = getElById('guardJoinCode');
+      const code = input.value.replace(/\D/g, '');
+      if (code.length !== 6) { input.focus(); return; }
+      const button = getElById('guardJoinBtn');
+      button.disabled = true;
+      guardStatus('guard.pairing');
+      try {
+        const { ok, body } = await guardPost('guard/pair/join', { code });
+        if (ok && body.ok) {
+          input.value = '';
+          guardStatus('guard.paired', { name: body.peer || '' });
+        } else {
+          guardStatus('guard.pairFailed');
+        }
+      } catch (_) {
+        guardStatus('guard.pairFailed');
+      } finally {
+        button.disabled = false;
+      }
+    });
+
     // Drive backup problems someone has to act on share the alert strip with power problems.
     function backupProblem(backup) {
       if (!backup?.enabled || backup.provider !== 'drive') return null;
@@ -5993,6 +6108,10 @@
         const backup = backupProblem(status.cloudBackup);
         if (backup) ({ state, message } = backup);
       }
+      if (status.guard?.alarmActive && status.guard.lastAlarm) {
+        state = 'alarm';
+        message = '🚨 ' + t('guard.kind.' + status.guard.lastAlarm.kind);
+      }
       alert.hidden = !message;
       alert.dataset.state = state;
       if (alert.textContent !== message) alert.textContent = message;
@@ -6016,6 +6135,7 @@
       const status = data.status || {};
       updateChargingAlert(status);
       updateCloudBackupStatus(status.cloudBackup);
+      updateGuard(status.guard);
 
       if (batteryEl && typeof status.batteryPercent === 'number') {
         if (status.batteryPercent < 0) {

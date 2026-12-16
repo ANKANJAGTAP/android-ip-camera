@@ -203,4 +203,7 @@
     <plurals name="pref_drive_queue">
         <item quantity="other">%d 个录像正在排队</item>
     </plurals>
+    <string name="pref_guard_category">防盗警报</string>
+    <string name="pref_guard_armed">已布防</string>
+    <string name="pref_guard_armed_summary">当此手机被移动、在有电时被拔掉充电器，或已配对的摄像头失去响应时，鸣笛、闪光并在 Camera Viewer 中提醒。在此布防会同时布防两台已配对的摄像头。停电不会触发警报。</string>
 </resources>

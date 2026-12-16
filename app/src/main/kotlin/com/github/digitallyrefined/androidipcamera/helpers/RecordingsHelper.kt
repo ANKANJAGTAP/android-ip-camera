@@ -143,6 +143,13 @@ object RecordingsHelper {
 
     private const val UNFINISHED_GRACE_MS = 60_000L
 
+    /** Deletes one file from this build's private recordings folder (an alarm photo now in Drive). */
+    fun removePrivateFile(context: Context, path: String): Boolean {
+        val root = privateRoot(context) ?: return false
+        val normalized = normalizeRelativePath(path)?.takeIf { it.isNotEmpty() } ?: return false
+        return File(root, normalized).delete()
+    }
+
     /** Returns the user-chosen folder tree URI, or null when the default location is used. */
     fun customStorageUri(context: Context): Uri? {
         if (BuildConfig.PRE_UNLOCK_PILOT) return null

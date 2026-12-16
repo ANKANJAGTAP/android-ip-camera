@@ -21,18 +21,23 @@ internal class CameraCallAudio(context: Context, private val log: (String) -> Un
     @Volatile private var active: Session? = null
 
     class Busy : IllegalStateException()
+    class AudioModeInUse(val mode: Int) : IllegalStateException()
 
     @Suppress("DEPRECATION")
     @Synchronized
     fun start(socket: Socket): Session {
         val audio = checkNotNull(manager)
-        if (active != null || audio.mode != AudioManager.MODE_NORMAL) throw Busy()
+        closeExpired()
+        if (active != null) throw Busy()
+        val mode = audio.mode
+        if (mode != AudioManager.MODE_NORMAL) throw AudioModeInUse(mode)
         check(AcousticEchoCanceler.isAvailable()) { "Device echo cancellation is unavailable" }
 
         var mic: AudioRecord? = null
         var speaker: AudioTrack? = null
         var effect: AcousticEchoCanceler? = null
         var routed = false
+        var modeRequested = false
         val previousSpeaker = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) audio.isSpeakerphoneOn else false
 
         fun restore() {
@@ -41,13 +46,16 @@ internal class CameraCallAudio(context: Context, private val log: (String) -> Un
             } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                 runCatching { audio.isSpeakerphoneOn = previousSpeaker }
             }
-            runCatching {
-                if (audio.mode == AudioManager.MODE_IN_COMMUNICATION) audio.mode = AudioManager.MODE_NORMAL
+            if (modeRequested) {
+                // Android can report MODE_NORMAL as soon as capture stops even while our
+                // request is still registered. Explicitly remove it from the mode owner stack.
+                runCatching { audio.mode = AudioManager.MODE_NORMAL }
             }
         }
 
         try {
             audio.mode = AudioManager.MODE_IN_COMMUNICATION
+            modeRequested = true
             check(audio.mode == AudioManager.MODE_IN_COMMUNICATION) { "Communication audio mode is unavailable" }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val output = audio.availableCommunicationDevices.firstOrNull {
@@ -100,9 +108,13 @@ internal class CameraCallAudio(context: Context, private val log: (String) -> Un
 
     fun current(): Session? = active
 
+    @Synchronized
     fun closeExpired() {
         val session = active ?: return
-        if (SystemClock.elapsedRealtime() - session.lastPacketAt > IDLE_MS) close(session)
+        if (SystemClock.elapsedRealtime() - session.lastPacketAt > IDLE_MS) {
+            log("Call audio timed out waiting for viewer microphone packets")
+            close(session)
+        }
     }
 
     @Synchronized

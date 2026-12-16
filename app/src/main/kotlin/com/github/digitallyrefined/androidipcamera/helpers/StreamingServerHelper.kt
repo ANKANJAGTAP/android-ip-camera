@@ -1459,14 +1459,20 @@ class StreamingServerHelper(
         }
         val call = try {
             synchronized(talkLock) {
-                if (generation != serverGeneration || !appInForeground || !isStreamingEnabled() ||
-                    callAudio.current() != null
-                ) throw CameraCallAudio.Busy()
+                if (generation != serverGeneration || !appInForeground || !isStreamingEnabled()) {
+                    writeFixedResponse(writer, output, "503 Service Unavailable", null, ByteArray(0))
+                    return
+                }
                 clearTalkTrack()
                 callAudio.start(socket).also { ensureTalkWatchdog() }
             }
         } catch (_: CameraCallAudio.Busy) {
-            writeFixedResponse(writer, output, "409 Conflict", null, ByteArray(0))
+            onLog("Call audio rejected: a viewer call is already active")
+            writeFixedResponse(writer, output, "409 Conflict", "text/plain", "viewer_call_active")
+            return
+        } catch (blocked: CameraCallAudio.AudioModeInUse) {
+            onLog("Call audio rejected: Android audio mode ${blocked.mode} is in use")
+            writeFixedResponse(writer, output, "409 Conflict", "text/plain", "android_audio_in_use")
             return
         } catch (failure: Exception) {
             onLog("Call audio unavailable: ${failure.message}")

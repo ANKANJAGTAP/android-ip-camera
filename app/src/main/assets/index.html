@@ -6372,9 +6372,15 @@
         stopAudio();
         if (session.id) {
           const headers = { 'X-Camera-Call': session.id };
-          void fetch('audio/call/end', {
-            method: 'POST', credentials: 'include', headers, keepalive: true
-          }).catch(() => {});
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 1800);
+          const hangup = fetch('audio/call/end', {
+            method: 'POST', credentials: 'include', headers, keepalive: true, signal: controller.signal
+          }).catch(() => {}).finally(() => clearTimeout(timeout));
+          if (resume) {
+            setTalkStatus(status || 'camera.callEnding');
+            await hangup;
+          }
         }
       } else if (session.sentPacket && resume) {
         setTalkStatus(status || 'camera.talkFinishing');
@@ -6508,7 +6514,12 @@
           }
           if (talk !== session || session.stopping) return;
           if (res.status === 429) errorKey = 'camera.talkRateLimited';
-          if (res.status === 409) errorKey = 'camera.callBusy';
+          if (res.status === 409) {
+            errorKey = 'camera.callConflict';
+            const reason = await res.text();
+            if (reason === 'viewer_call_active') errorKey = 'camera.callBusy';
+            if (reason === 'android_audio_in_use') errorKey = 'camera.callAudioInUse';
+          }
           session.id = res.headers.get('X-Camera-Call');
           if (!res.ok || !session.id || !startAudio(res, controller, {
             rate,

@@ -99,6 +99,9 @@ private val VIEW_ONLY_ALLOWED_PATHS = setOf(
     "/record/status",
 )
 
+/** WebSocket for the viewer's microphone during a call; the call id follows the prefix. */
+private const val CALL_SOCKET_PREFIX = "/audio/call/socket/"
+
 internal fun viewOnlyAllowsRequest(httpMethod: String, uri: String): Boolean {
     val path = uri.substringBefore('?')
 
@@ -1266,19 +1269,18 @@ class StreamingServerHelper(
                 return
             }
 
-            // The viewer's microphone over one WebSocket for a whole Hold to Talk or call.
-            if ((path == "/audio/talk/socket" || path == "/audio/call/socket") && httpMethod == "GET") {
+            // The viewer's microphone over one WebSocket for a whole Hold to Talk or call. The call
+            // id is part of the path: any address with a query string was already answered above
+            // as a control command.
+            val callSocketId = path.removePrefix(CALL_SOCKET_PREFIX).takeIf { path.startsWith(CALL_SOCKET_PREFIX) }
+            if ((path == "/audio/talk/socket" || callSocketId != null) && httpMethod == "GET") {
                 val key = header("Sec-WebSocket-Key")
                 if (key.isNullOrBlank() || !header("Upgrade").equals("websocket", ignoreCase = true)) {
                     writeFixedResponse(writer, outputStream, "400 Bad Request", null, ByteArray(0))
                     return
                 }
                 val call = callAudio.current()
-                val conflict = if (path == "/audio/call/socket") {
-                    call == null || call.id != parseQueryParams(uri)["call"]
-                } else {
-                    call != null
-                }
+                val conflict = if (callSocketId != null) call == null || call.id != callSocketId else call != null
                 if (conflict) {
                     writeFixedResponse(writer, outputStream, "409 Conflict", null, ByteArray(0))
                     return

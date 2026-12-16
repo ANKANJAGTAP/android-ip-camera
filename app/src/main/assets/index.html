@@ -6439,9 +6439,11 @@
     // and the camera's speaker ran dry while it waited.
     function openTalkSocket(session) {
       if (typeof WebSocket !== 'function') return Promise.resolve(null);
-      const url = new URL(session.mode === 'call' ? 'audio/call/socket' : 'audio/talk/socket', location.href);
+      // The call id goes in the path: the camera treats any address with a query string as a
+      // settings command, so a ?call= address never reached the call.
+      const path = session.mode === 'call' ? 'audio/call/socket/' + encodeURIComponent(session.id) : 'audio/talk/socket';
+      const url = new URL(path, location.href);
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-      if (session.mode === 'call') url.searchParams.set('call', session.id);
       return new Promise(resolve => {
         let socket;
         try {

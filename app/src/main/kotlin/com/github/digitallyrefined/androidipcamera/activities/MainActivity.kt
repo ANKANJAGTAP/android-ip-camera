@@ -822,7 +822,9 @@ class MainActivity : AppCompatActivity() {
         val exitButton = findViewById<ImageButton>(R.id.exitButton)
 
         if (!userHiddenPreview) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            // The screen may turn off as usual: the camera service keeps recording and streaming
+            // with the screen off, and a lit screen (an LCD's backlight even when black) is one
+            // of the main sources of heat on a phone that is charging around the clock.
 
             setFullscreen(true)
 

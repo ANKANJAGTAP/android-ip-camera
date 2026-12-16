@@ -96,9 +96,12 @@ object RecordingsHelper {
      * Deletes the oldest recordings until the drive is below [limitPercent] used, or until no
      * recordings are left. [activePath] supplies the clip currently being written (if any), which
      * is never deleted. Returns the number of files deleted.
+     *
+     * This also applies when verified Drive uploads remove local copies: then the clips left on
+     * the phone are the ones still waiting to upload, and when Drive cannot take them for days
+     * the oldest give way so the camera keeps recording instead of stopping.
      */
     fun trimOldest(context: Context, limitPercent: Int, activePath: () -> String? = { null }): Int {
-        if (DriveRecordings.localCleanupEnabled(context)) return 0
         val usage = storageUsage(context) ?: return 0
         if (!shouldTrim(usage.totalBytes, usage.availableBytes, limitPercent)) return 0
         var deleted = 0
@@ -119,6 +122,26 @@ object RecordingsHelper {
         }
         return deleted
     }
+
+    /**
+     * Deletes clips the recorder never finished: the app was stopped mid-clip by an update, a crash
+     * or a power cut, so the file has no index, no player can open it, and it is never uploaded.
+     * Only the private recordings folder of this build is checked. [activePath] and anything
+     * written in the last minute are left alone. Returns the number of files deleted.
+     */
+    fun removeUnfinished(context: Context, activePath: () -> String? = { null }): Int {
+        val root = privateRoot(context) ?: return 0
+        val now = System.currentTimeMillis()
+        var deleted = 0
+        for (file in legacyFiles(root)) {
+            if (now - file.modifiedMs < UNFINISHED_GRACE_MS || file.path == activePath()) continue
+            if (Mp4Index.isFinished(File(root, file.path)) != false) continue
+            if (delete(context, file.path) == DeleteResult.DELETED) deleted++
+        }
+        return deleted
+    }
+
+    private const val UNFINISHED_GRACE_MS = 60_000L
 
     /** Returns the user-chosen folder tree URI, or null when the default location is used. */
     fun customStorageUri(context: Context): Uri? {

@@ -61,6 +61,7 @@
 
     .charging-alert[data-state="low"] { background: #391b18; color: #ffc0b9; }
     .charging-alert[data-state="restored"] { background: #173023; color: #b8f2c9; }
+    .charging-alert[data-state="backup-stopped"] { background: #391b18; color: #ffc0b9; }
 
     .header h2 {
       margin: 0;
@@ -5960,16 +5961,38 @@
       updateFocusUi();
     }
 
+    // Drive backup problems someone has to act on share the alert strip with power problems.
+    function backupProblem(backup) {
+      if (!backup?.enabled || backup.provider !== 'drive') return null;
+      if (backup.state === 'needs_consent') return { state: 'backup-stopped', message: t('status.backup.signIn') };
+      if (backup.state === 'storage_full') return { state: 'backup-stopped', message: t('status.backup.driveFull') };
+      const queued = backup.queued || 0;
+      const last = backup.lastUploadedAt || 0;
+      const stale = last > 0 && Date.now() - last > 3600000;
+      if (queued >= 10 || (queued > 0 && stale)) {
+        return { state: 'backup-behind', message: t('status.backup.behind').replace('{count}', queued) };
+      }
+      return null;
+    }
+
     function updateChargingAlert(status) {
       const alert = getElById('chargingAlert');
+      if (!alert) return;
       const power = status.charging;
-      if (!alert || typeof power?.connected !== 'boolean') return;
-      const level = status.batteryPercent;
-      const percentage = Number.isFinite(level) && level >= 0 ? ` · ${level}%` : '';
-      const low = !power.connected && level >= 0 && level <= power.lowBatteryPercent;
-      const restored = power.connected && power.changedAt > 0 && Math.abs(Date.now() - power.changedAt) < 300000;
-      const state = low ? 'low' : !power.connected ? 'unplugged' : restored ? 'restored' : '';
-      const message = state ? t(`status.power.${state}`) + percentage : '';
+      let state = '';
+      let message = '';
+      if (typeof power?.connected === 'boolean') {
+        const level = status.batteryPercent;
+        const percentage = Number.isFinite(level) && level >= 0 ? ` · ${level}%` : '';
+        const low = !power.connected && level >= 0 && level <= power.lowBatteryPercent;
+        const restored = power.connected && power.changedAt > 0 && Math.abs(Date.now() - power.changedAt) < 300000;
+        state = low ? 'low' : !power.connected ? 'unplugged' : restored ? 'restored' : '';
+        message = state ? t(`status.power.${state}`) + percentage : '';
+      }
+      if (!state || state === 'restored') {
+        const backup = backupProblem(status.cloudBackup);
+        if (backup) ({ state, message } = backup);
+      }
       alert.hidden = !message;
       alert.dataset.state = state;
       if (alert.textContent !== message) alert.textContent = message;
@@ -6331,6 +6354,9 @@
     const CALL_DUCK_GAIN = 0.12;
     const CALL_SPEECH_RMS = 0.02;
     const CALL_DUCK_HOLD_MS = 700;
+    // Tap to Talk turns itself off after this much silence, so a forgotten tap does not leave
+    // this device's microphone playing through the camera's speaker.
+    const TALK_SILENCE_OFF_MS = 30000;
     let talk = null;
     let talkStatusKey = '';
 
@@ -6358,6 +6384,7 @@
     }
 
     function closeMicrophone(session) {
+      clearTimeout(session.micTimer);
       if (session.processor) session.processor.onaudioprocess = null;
       session.processor?.disconnect();
       session.filter?.disconnect();
@@ -6511,11 +6538,74 @@
     }
 
     // Turns the camera's sound down while the viewer is speaking and back up 0.7 s after they stop.
-    function duckWhileSpeaking(session, input) {
+    function micLevel(input) {
       let sum = 0;
       for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
+      return Math.sqrt(sum / input.length);
+    }
+
+    function stopTalkAfterSilence(session, input) {
       const now = performance.now();
-      if (Math.sqrt(sum / input.length) > CALL_SPEECH_RMS) session.speakingUntil = now + CALL_DUCK_HOLD_MS;
+      if (!session.lastSpeechAt || micLevel(input) > CALL_SPEECH_RMS) session.lastSpeechAt = now;
+      if (now - session.lastSpeechAt > TALK_SILENCE_OFF_MS) void stopTalk('camera.talkAutoOff');
+    }
+
+    // Microphone -> low-pass filter -> converter that sends 16-bit PCM to the camera. Called again
+    // by the watchdog below if the first graph never delivers sound.
+    function connectMicrophone(session, ctx) {
+      if (session.processor) session.processor.onaudioprocess = null;
+      session.processor?.disconnect();
+      session.filter?.disconnect();
+      session.source?.disconnect();
+      session.silent?.disconnect();
+      session.source = ctx.createMediaStreamSource(session.stream);
+      // Remove what the camera's sample rate cannot carry before converting, so speech
+      // arrives clear instead of with a harsh, aliased edge.
+      session.filter = ctx.createBiquadFilter();
+      session.filter.type = 'lowpass';
+      session.filter.frequency.value = Math.min(session.rate, ctx.sampleRate) * 0.45;
+      session.filter.Q.value = Math.SQRT1_2;
+      session.processor = ctx.createScriptProcessor(2048, 1, 1);
+      session.silent = ctx.createGain();
+      session.silent.gain.value = 0;
+      session.processor.onaudioprocess = event => {
+        if (session.stopping) return;
+        session.lastMicAt = performance.now();
+        const input = event.inputBuffer.getChannelData(0);
+        if (session.mode === 'call') duckWhileSpeaking(session, input);
+        else stopTalkAfterSilence(session, input);
+        appendMicPacket(session, encodeMicPacket(input, event.inputBuffer.sampleRate, session));
+      };
+      session.source.connect(session.filter);
+      session.filter.connect(session.processor);
+      session.processor.connect(session.silent);
+      session.silent.connect(ctx.destination);
+    }
+
+    // Some phones pause the page's audio engine when the microphone opens for a call, and then
+    // no sound reaches the camera even though the call is connected. Restart the engine, then
+    // rebuild the microphone once, and say so if it still sends nothing.
+    function watchMicrophone(session, ctx) {
+      const startedAt = performance.now();
+      const check = () => {
+        if (talk !== session || session.stopping) return;
+        const quietMs = performance.now() - (session.lastMicAt || startedAt);
+        if (quietMs > 1500 && ctx.state !== 'running') ctx.resume().catch(() => { });
+        if (quietMs > 3000 && !session.rebuilt) {
+          session.rebuilt = true;
+          try { connectMicrophone(session, ctx); } catch (_) { }
+        }
+        if (quietMs > 6000) setTalkStatus('camera.micNotSending');
+        else if (talkStatusKey === 'camera.micNotSending') setTalkStatus(session.mode === 'call' ? 'camera.callActive' : '');
+        session.micTimer = setTimeout(check, 1000);
+      };
+      if (ctx.state !== 'running') ctx.resume().catch(() => { });
+      session.micTimer = setTimeout(check, 1000);
+    }
+
+    function duckWhileSpeaking(session, input) {
+      const now = performance.now();
+      if (micLevel(input) > CALL_SPEECH_RMS) session.speakingUntil = now + CALL_DUCK_HOLD_MS;
       const ducked = now < (session.speakingUntil || 0);
       if (ducked === Boolean(session.ducked) || !audioOut || !audioCtx) return;
       session.ducked = ducked;
@@ -6653,26 +6743,8 @@
           };
         }
 
-        session.source = ctx.createMediaStreamSource(stream);
-        // Remove what the camera's sample rate cannot carry before converting, so speech
-        // arrives clear instead of with a harsh, aliased edge.
-        session.filter = ctx.createBiquadFilter();
-        session.filter.type = 'lowpass';
-        session.filter.frequency.value = Math.min(rate, ctx.sampleRate) * 0.45;
-        session.filter.Q.value = Math.SQRT1_2;
-        session.processor = ctx.createScriptProcessor(2048, 1, 1);
-        session.silent = ctx.createGain();
-        session.silent.gain.value = 0;
-        session.processor.onaudioprocess = event => {
-          if (session.stopping) return;
-          const input = event.inputBuffer.getChannelData(0);
-          if (session.mode === 'call') duckWhileSpeaking(session, input);
-          appendMicPacket(session, encodeMicPacket(input, event.inputBuffer.sampleRate, session));
-        };
-        session.source.connect(session.filter);
-        session.filter.connect(session.processor);
-        session.processor.connect(session.silent);
-        session.silent.connect(ctx.destination);
+        connectMicrophone(session, ctx);
+        watchMicrophone(session, ctx);
         stream.getAudioTracks().forEach(track => {
           track.addEventListener('ended', () => {
             if (talk === session) void stopTalk('camera.talkMicUnavailable');

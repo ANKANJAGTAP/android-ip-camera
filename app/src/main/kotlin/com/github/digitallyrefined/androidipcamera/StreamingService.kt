@@ -654,6 +654,13 @@ class StreamingService : LifecycleService() {
         }
         lifecycleScope.launch(Dispatchers.IO) { CloudRecordings(this@StreamingService).uploadLoop() }
         lifecycleScope.launch(Dispatchers.IO) { DriveRecordings(this@StreamingService).uploadLoop() }
+        // A clip cut off when the app was last stopped mid-recording can never play or upload.
+        lifecycleScope.launch(Dispatchers.IO) {
+            val removed = RecordingsHelper.removeUnfinished(this@StreamingService) { localRecorder?.currentRelativePath() }
+            if (removed > 0) {
+                recordLog(AppLogSource.RECORDING, "Removed $removed unfinished clip(s) left when the app was last stopped mid-recording")
+            }
+        }
         startCameraWatchdog()
         startProcessPauseCheck()
         startEcoIdleLoop()
@@ -5624,12 +5631,22 @@ class StreamingService : LifecycleService() {
                 """{"error":"already_recording","message":"Recording is already in progress","uri":"${localRecorder?.recordingLocation() ?: ""}"}"""
             )
             if (DriveRecordings.localCleanupEnabled(this)) {
+                // At the storage limit the camera keeps recording: the oldest clips give way, even
+                // ones Drive has not taken yet (Drive counts those as missing). It stops only if
+                // deleting cannot free enough space.
                 val limit = motionMonitor?.storageLimitPercent ?: MotionMonitor.DEFAULT_STORAGE_LIMIT_PERCENT
                 val usage = RecordingsHelper.storageUsage(this)
                 if (usage != null && RecordingsHelper.shouldTrim(usage.totalBytes, usage.availableBytes, limit)) {
-                    return Triple(false, "507 Insufficient Storage",
-                        """{"error":"storage_full","message":"Recording has paused at the storage limit. Waiting for verified Drive uploads to free space."}"""
-                    )
+                    val deleted = RecordingsHelper.trimOldest(this, limit) { localRecorder?.currentRelativePath() }
+                    if (deleted > 0) {
+                        recordLog(AppLogSource.RECORDING, "Storage full: deleted $deleted oldest clip(s) to keep recording")
+                    }
+                    val after = RecordingsHelper.storageUsage(this)
+                    if (after != null && RecordingsHelper.shouldTrim(after.totalBytes, after.availableBytes, limit)) {
+                        return Triple(false, "507 Insufficient Storage",
+                            """{"error":"storage_full","message":"Recording has paused: the storage limit is reached and no clips are left to delete."}"""
+                        )
+                    }
                 }
             }
 

@@ -1603,6 +1603,7 @@ class StreamingServerHelper(
         try {
             writer.print(TalkSocket.handshake(key))
             writer.flush()
+            onLog("Talk socket connected for ${if (call != null) "a call" else "Hold to Talk"}")
             ensureTalkWatchdog()
             val play: (ByteArray) -> Boolean = if (call != null) call::write else ::writeTalkBytes
             while (!socket.isClosed) {

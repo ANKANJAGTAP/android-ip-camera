@@ -6322,8 +6322,15 @@
 
     // Call audio uses the device's communication input and speaker. Legacy talk
     // stops this viewer's live audio until the camera speaker has finished playing.
+    // The camera's room sound arrives at CALL_SAMPLE_RATE; the viewer's voice goes out at
+    // AUDIO_SAMPLE_RATE in both modes, the quality Hold to Talk has always had.
     const CALL_SAMPLE_RATE = 16000;
     const TALK_PACKET_SECONDS = 0.12;
+    // While the viewer speaks during a call, the camera's sound is turned down here, much as
+    // Hold to Talk stops it, so the browser's echo canceller does not cut the viewer's words.
+    const CALL_DUCK_GAIN = 0.12;
+    const CALL_SPEECH_RMS = 0.02;
+    const CALL_DUCK_HOLD_MS = 700;
     let talk = null;
     let talkStatusKey = '';
     let pttPointerId = null;
@@ -6501,6 +6508,20 @@
       session.sentPacket = true;
     }
 
+    // Turns the camera's sound down while the viewer is speaking and back up 0.7 s after they stop.
+    function duckWhileSpeaking(session, input) {
+      let sum = 0;
+      for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
+      const now = performance.now();
+      if (Math.sqrt(sum / input.length) > CALL_SPEECH_RMS) session.speakingUntil = now + CALL_DUCK_HOLD_MS;
+      const ducked = now < (session.speakingUntil || 0);
+      if (ducked === Boolean(session.ducked) || !audioOut || !audioCtx) return;
+      session.ducked = ducked;
+      const t = audioCtx.currentTime;
+      audioOut.gain.cancelScheduledValues(t);
+      audioOut.gain.setTargetAtTime(ducked ? CALL_DUCK_GAIN : 1, t, ducked ? 0.03 : 0.15);
+    }
+
     function appendMicPacket(session, pcm) {
       if (session.socket) {
         sendSocketAudio(session, pcm);
@@ -6568,7 +6589,7 @@
         return;
       }
 
-      const rate = mode === 'call' ? CALL_SAMPLE_RATE : AUDIO_SAMPLE_RATE;
+      const rate = AUDIO_SAMPLE_RATE;
       const session = {
         mode, rate, packetBytes: Math.round(rate * TALK_PACKET_SECONDS) * 2,
         queued: new Uint8Array(0), sampleOffset: 0, playUntil: 0,
@@ -6612,7 +6633,7 @@
           }
           session.id = res.headers.get('X-Camera-Call');
           if (!res.ok || !session.id || !startAudio(res, controller, {
-            rate,
+            rate: CALL_SAMPLE_RATE,
             onEnd: () => void stopTalk('camera.talkConnectionLost')
           })) throw new Error('Call audio unavailable');
           audioOn = true;
@@ -6643,6 +6664,7 @@
         session.processor.onaudioprocess = event => {
           if (session.stopping) return;
           const input = event.inputBuffer.getChannelData(0);
+          if (session.mode === 'call') duckWhileSpeaking(session, input);
           appendMicPacket(session, encodeMicPacket(input, event.inputBuffer.sampleRate, session));
         };
         session.source.connect(session.filter);

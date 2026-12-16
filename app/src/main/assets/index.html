@@ -6353,6 +6353,7 @@
     function closeMicrophone(session) {
       if (session.processor) session.processor.onaudioprocess = null;
       session.processor?.disconnect();
+      session.filter?.disconnect();
       session.source?.disconnect();
       session.silent?.disconnect();
       session.stream?.getTracks().forEach(track => track.stop());
@@ -6361,7 +6362,9 @@
     async function stopTalk(status = '', resume = true) {
       const session = talk;
       if (!session || session.stopping) return;
-      if (session.mode === 'ptt' && !status && resume && !session.inFlight) sendMicPacket(session, true);
+      if (session.mode === 'ptt' && !session.socket && !status && resume && !session.inFlight) {
+        sendMicPacket(session, true);
+      }
       session.stopping = true;
       closeMicrophone(session);
       session.queued = new Uint8Array(0);
@@ -6369,6 +6372,7 @@
       if (session.mode === 'call') {
         session.controller?.abort();
         session.packetController?.abort();
+        closeTalkSocket(session);
         stopAudio();
         if (session.id) {
           const headers = { 'X-Camera-Call': session.id };
@@ -6382,6 +6386,13 @@
             await hangup;
           }
         }
+      } else if (session.socket) {
+        if (session.sentPacket && resume && !status) {
+          setTalkStatus('camera.talkFinishing');
+          const bufferedMs = await finishTalkSocket(session);
+          await new Promise(resolve => setTimeout(resolve, (bufferedMs ?? 1200) + 220));
+        }
+        closeTalkSocket(session);
       } else if (session.sentPacket && resume) {
         setTalkStatus(status || 'camera.talkFinishing');
         await session.inFlight;
@@ -6416,8 +6427,86 @@
       return output.subarray(0, bytes);
     }
 
+    // The microphone normally reaches the camera over one WebSocket for the whole talk or call.
+    // A new HTTPS request per packet (the fallback below) needs a fresh TLS handshake each time,
+    // and the camera's speaker ran dry while it waited.
+    function openTalkSocket(session) {
+      if (typeof WebSocket !== 'function') return Promise.resolve(null);
+      const url = new URL(session.mode === 'call' ? 'audio/call/socket' : 'audio/talk/socket', location.href);
+      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+      if (session.mode === 'call') url.searchParams.set('call', session.id);
+      return new Promise(resolve => {
+        let socket;
+        try {
+          socket = new WebSocket(url);
+        } catch (_) {
+          resolve(null);
+          return;
+        }
+        socket.binaryType = 'arraybuffer';
+        const timer = setTimeout(() => {
+          socket.onopen = socket.onerror = null;
+          try { socket.close(); } catch (_) {}
+          resolve(null);
+        }, 4000);
+        socket.onopen = () => {
+          clearTimeout(timer);
+          resolve(socket);
+        };
+        socket.onerror = () => {
+          clearTimeout(timer);
+          resolve(null);
+        };
+      });
+    }
+
+    function closeTalkSocket(session) {
+      const socket = session.socket;
+      if (!socket) return;
+      socket.onclose = socket.onerror = socket.onmessage = null;
+      try { socket.close(1000); } catch (_) {}
+    }
+
+    // Asks how much speech the camera still has queued, so listening resumes after it.
+    function finishTalkSocket(session) {
+      const socket = session.socket;
+      if (!socket || socket.readyState !== WebSocket.OPEN) return Promise.resolve(null);
+      return new Promise(resolve => {
+        const timer = setTimeout(() => resolve(null), 2500);
+        socket.onmessage = event => {
+          clearTimeout(timer);
+          const ms = Number(event.data);
+          resolve(Number.isFinite(ms) && ms >= 0 ? ms : null);
+        };
+        socket.onclose = () => {
+          clearTimeout(timer);
+          resolve(null);
+        };
+        try {
+          socket.send('end');
+        } catch (_) {
+          clearTimeout(timer);
+          resolve(null);
+        }
+      });
+    }
+
+    // Audio leaves as soon as it is captured. If the link stalls, new audio is dropped once about
+    // a second is waiting in the browser, so the camera never falls far behind the viewer.
+    function sendSocketAudio(session, pcm) {
+      const socket = session.socket;
+      if (!pcm.length || socket.readyState !== WebSocket.OPEN) return;
+      if (socket.bufferedAmount > session.rate * 2) return;
+      socket.send(pcm);
+      session.sentPacket = true;
+    }
+
     function appendMicPacket(session, pcm) {
-      const retained = session.queued.subarray(Math.max(0, session.queued.length + pcm.length - 2 * session.packetBytes));
+      if (session.socket) {
+        sendSocketAudio(session, pcm);
+        return;
+      }
+      const retained = session.queued.subarray(Math.max(0, session.queued.length + pcm.length - 4 * session.packetBytes));
       const queued = new Uint8Array(retained.length + pcm.length);
       queued.set(retained);
       queued.set(pcm, retained.length);
@@ -6426,7 +6515,8 @@
     }
 
     function sendMicPacket(session, flush = false) {
-      const size = Math.min(session.queued.length, session.packetBytes);
+      // When requests fall behind, the next one carries up to two packets so it can catch up.
+      const size = Math.min(session.queued.length, 2 * session.packetBytes);
       if (session.stopping || session.inFlight || !size || (!flush && size < session.packetBytes)) return;
       const packet = session.queued.subarray(0, size);
       session.queued = session.queued.subarray(size);
@@ -6529,7 +6619,24 @@
           updateMuteButton();
         }
 
+        session.socket = await openTalkSocket(session);
+        if (talk !== session || session.stopping) {
+          closeTalkSocket(session);
+          return;
+        }
+        if (session.socket) {
+          session.socket.onclose = () => {
+            if (talk === session && !session.stopping) void stopTalk('camera.talkConnectionLost');
+          };
+        }
+
         session.source = ctx.createMediaStreamSource(stream);
+        // Remove what the camera's sample rate cannot carry before converting, so speech
+        // arrives clear instead of with a harsh, aliased edge.
+        session.filter = ctx.createBiquadFilter();
+        session.filter.type = 'lowpass';
+        session.filter.frequency.value = Math.min(rate, ctx.sampleRate) * 0.45;
+        session.filter.Q.value = Math.SQRT1_2;
         session.processor = ctx.createScriptProcessor(2048, 1, 1);
         session.silent = ctx.createGain();
         session.silent.gain.value = 0;
@@ -6538,7 +6645,8 @@
           const input = event.inputBuffer.getChannelData(0);
           appendMicPacket(session, encodeMicPacket(input, event.inputBuffer.sampleRate, session));
         };
-        session.source.connect(session.processor);
+        session.source.connect(session.filter);
+        session.filter.connect(session.processor);
         session.processor.connect(session.silent);
         session.silent.connect(ctx.destination);
         stream.getAudioTracks().forEach(track => {

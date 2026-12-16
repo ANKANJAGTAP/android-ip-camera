@@ -85,7 +85,9 @@ internal class CameraCallAudio(context: Context, private val log: (String) -> Un
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                .setBufferSizeInBytes(maxOf(outputBuffer, FRAME_BYTES * 4))
+                // Room for a full second: PlayoutCushion keeps at most 0.7 s queued, so a
+                // packet that lands right after a network stall never blocks the writer.
+                .setBufferSizeInBytes(maxOf(outputBuffer, RATE * 2))
                 .setTransferMode(AudioTrack.MODE_STREAM).build()
             check(speaker.state == AudioTrack.STATE_INITIALIZED) { "Call speaker is unavailable" }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) speaker.setStartThresholdInFrames(RATE / 50)
@@ -122,7 +124,7 @@ internal class CameraCallAudio(context: Context, private val log: (String) -> Un
         if (session == null || active !== session) return
         session.close()
         active = null
-        log("Call audio stopped")
+        log("Call audio stopped (viewer microphone: ${session.summary()})")
     }
 
     class Session(
@@ -135,21 +137,33 @@ internal class CameraCallAudio(context: Context, private val log: (String) -> Un
         val id: String = UUID.randomUUID().toString()
         private val closed = AtomicBoolean()
         private val speakerLock = Any()
+        private val cushion = PlayoutCushion(RATE)
         @Volatile var lastPacketAt = SystemClock.elapsedRealtime()
             private set
 
         fun read(bytes: ByteArray): Int = if (closed.get()) -1 else mic.read(bytes, 0, bytes.size)
 
+        fun summary(): String = synchronized(speakerLock) { cushion.summary() }
+
         fun write(bytes: ByteArray): Boolean = synchronized(speakerLock) {
             if (closed.get()) return false
+            lastPacketAt = SystemClock.elapsedRealtime()
+            val played = speaker.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+            val silence = cushion.plan(played, bytes.size / 2)
+            if (silence < 0) return true
+            if (silence > 0 && !writeAll(ByteArray(silence * 2))) return false
+            writeAll(bytes)
+        }
+
+        private fun writeAll(bytes: ByteArray): Boolean {
             var offset = 0
             while (offset < bytes.size) {
                 val count = speaker.write(bytes, offset, bytes.size - offset)
                 if (count <= 0) return false
                 offset += count
+                cushion.wrote(count / 2)
             }
-            lastPacketAt = SystemClock.elapsedRealtime()
-            true
+            return true
         }
 
         fun close() {

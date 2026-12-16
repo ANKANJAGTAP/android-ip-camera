@@ -255,7 +255,7 @@ class StreamingServerHelper(
     private var talkTrack: AudioTrack? = null
     private var talkTrackActive = false
     private var talkLastWriteAt = 0L
-    private var talkFramesWritten = 0L
+    private var talkCushion: PlayoutCushion? = null
     private var talkWatchdog: Job? = null
 
     // SECURITY: Failed-login throttling (wrong or malformed credentials only)
@@ -1266,6 +1266,27 @@ class StreamingServerHelper(
                 return
             }
 
+            // The viewer's microphone over one WebSocket for a whole Hold to Talk or call.
+            if ((path == "/audio/talk/socket" || path == "/audio/call/socket") && httpMethod == "GET") {
+                val key = header("Sec-WebSocket-Key")
+                if (key.isNullOrBlank() || !header("Upgrade").equals("websocket", ignoreCase = true)) {
+                    writeFixedResponse(writer, outputStream, "400 Bad Request", null, ByteArray(0))
+                    return
+                }
+                val call = callAudio.current()
+                val conflict = if (path == "/audio/call/socket") {
+                    call == null || call.id != parseQueryParams(uri)["call"]
+                } else {
+                    call != null
+                }
+                if (conflict) {
+                    writeFixedResponse(writer, outputStream, "409 Conflict", null, ByteArray(0))
+                    return
+                }
+                serveTalkSocket(socket, reader, writer, outputStream, call, key)
+                return
+            }
+
             // Browser microphone packets for push-to-talk or an active call.
             if ((path == "/audio/upload" || path == "/audio/call/upload" || path == "/audio/call/end") &&
                 httpMethod == "POST"
@@ -1567,6 +1588,47 @@ class StreamingServerHelper(
         }
     }
 
+    /**
+     * The viewer's microphone for one Hold to Talk or call: binary WebSocket messages of mono
+     * 16-bit PCM, played as they arrive. One connection replaces a new HTTPS request per packet.
+     */
+    private fun serveTalkSocket(
+        socket: Socket,
+        reader: BufferedReader,
+        writer: PrintWriter,
+        output: OutputStream,
+        call: CameraCallAudio.Session?,
+        key: String,
+    ) {
+        try {
+            writer.print(TalkSocket.handshake(key))
+            writer.flush()
+            ensureTalkWatchdog()
+            val play: (ByteArray) -> Boolean = if (call != null) call::write else ::writeTalkBytes
+            while (!socket.isClosed) {
+                when (val message = TalkSocket.read(reader, output) ?: break) {
+                    is TalkSocket.Message.Binary -> {
+                        val pcm = message.data
+                        if (pcm.size % 2 != 0) break
+                        if (pcm.isNotEmpty() && !play(pcm)) break
+                    }
+                    // Sent when Hold to Talk is released: the viewer waits this long for the
+                    // speaker to finish before it starts listening again.
+                    is TalkSocket.Message.Text -> if (message.text == TalkSocket.END) {
+                        TalkSocket.sendText(output, (if (call == null) talkBufferedMs() else 0L).toString())
+                    }
+                    TalkSocket.Message.Close -> break
+                }
+            }
+        } catch (_: IOException) {
+            // The viewer stopped talking or lost its connection.
+        } catch (e: Exception) {
+            onLog("Talk socket error: ${e.message}")
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
     private fun writeTalkBytes(chunk: ByteArray): Boolean {
         return synchronized(talkLock) {
             try {
@@ -1595,7 +1657,8 @@ class StreamingServerHelper(
                                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                                 .build()
                         )
-                        .setBufferSizeInBytes(maxOf(minBuf * 2, 22050))
+                        // A full second of room: the cushion keeps at most 0.7 s queued.
+                        .setBufferSizeInBytes(maxOf(minBuf * 2, 88200))
                         .setTransferMode(AudioTrack.MODE_STREAM)
                         .build()
                     if (track.state != AudioTrack.STATE_INITIALIZED) {
@@ -1607,24 +1670,31 @@ class StreamingServerHelper(
                         track.setStartThresholdInFrames(44100 / 50)
                     }
                     talkTrack = track
+                    talkCushion = PlayoutCushion(44100)
                 }
                 val track = talkTrack!!
+                val cushion = talkCushion!!
                 if (!talkTrackActive) {
                     track.play()
                     talkTrackActive = true
                 }
-                var off = 0
-                while (off < chunk.size) {
-                    val written = track.write(chunk, off, chunk.size - off)
-                    if (written <= 0) {
-                        onLog("Talk: AudioTrack.write returned $written")
-                        return@writeTalkBytes false
-                    }
-                    off += written
-                    talkFramesWritten += written / 2
-                }
-                    talkLastWriteAt = android.os.SystemClock.elapsedRealtime()
+                talkLastWriteAt = android.os.SystemClock.elapsedRealtime()
                 ensureTalkWatchdog()
+                val silence = cushion.plan(track.playbackHeadPosition.toLong() and 0xFFFFFFFFL, chunk.size / 2)
+                if (silence < 0) return@writeTalkBytes true
+                for (bytes in if (silence > 0) listOf(ByteArray(silence * 2), chunk) else listOf(chunk)) {
+                    var off = 0
+                    while (off < bytes.size) {
+                        val written = track.write(bytes, off, bytes.size - off)
+                        if (written <= 0) {
+                            onLog("Talk: AudioTrack.write returned $written")
+                            return@writeTalkBytes false
+                        }
+                        off += written
+                        cushion.wrote(written / 2)
+                    }
+                }
+                talkLastWriteAt = android.os.SystemClock.elapsedRealtime()
                 true
             } catch (e: Exception) {
                 onLog("Talk: AudioTrack write error: ${e.message}")
@@ -1635,18 +1705,19 @@ class StreamingServerHelper(
 
     private fun talkBufferedMs(): Long = synchronized(talkLock) {
         val played = talkTrack?.playbackHeadPosition?.toUInt()?.toLong() ?: return 0L
-        ((talkFramesWritten - played).coerceAtLeast(0L) * 1000 / 44100)
+        (talkCushion?.queued(played) ?: 0L) * 1000 / 44100
     }
 
     /** Must be called with talkLock held. */
     private fun clearTalkTrack() {
+        talkCushion?.takeIf { it.receivedFrames > 0 }?.let { onLog("Talk audio finished (${it.summary()})") }
         runCatching { talkTrack?.pause() }
         runCatching { talkTrack?.flush() }
         runCatching { talkTrack?.release() }
         talkTrack = null
         talkTrackActive = false
         talkLastWriteAt = 0L
-        talkFramesWritten = 0L
+        talkCushion = null
     }
 
     private fun ensureTalkWatchdog(): Unit = synchronized(talkLock) {

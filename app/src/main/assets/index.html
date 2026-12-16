@@ -990,7 +990,7 @@
 
             <div style="display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-bottom:8px;">
               <button id="muteBtn" class="btn btn-action" style="margin-bottom:0;" data-i18n="camera.unmuteAudio"></button>
-              <button id="pttBtn" class="btn btn-action" style="margin-bottom:0; touch-action:none;" data-i18n="camera.holdToTalk"></button>
+              <button id="pttBtn" class="btn btn-action" style="margin-bottom:0; touch-action:manipulation;" aria-pressed="false" data-i18n="camera.tapToTalk"></button>
               <button id="callBtn" class="btn btn-action" style="grid-column:1/-1; margin-bottom:0;" data-i18n="camera.startCall"></button>
               <p id="talkStatus" role="status" style="grid-column:1/-1; margin:0;" hidden></p>
             </div>
@@ -1865,7 +1865,7 @@
       'camera.crop': 'crop',
       'camera.flashOff': 'zapOff',
       'camera.flashOn': 'zap',
-      'camera.holdToTalk': 'mic',
+      'camera.tapToTalk': 'mic',
       'camera.lockFocus': 'lock',
       'camera.muteAudio': 'volume2',
       'camera.nightSightMode': 'moon',
@@ -1873,7 +1873,7 @@
       'camera.sirenOff': 'sirenOff',
       'camera.sirenOn': 'siren',
       'camera.takeSnapshot': 'camera',
-      'camera.talking': 'record',
+      'camera.tapToStop': 'record',
       'camera.unmuteAudio': 'volumeX',
       'header.fullscreen': 'maximize',
       'header.sponsor': 'heart',
@@ -6323,30 +6323,30 @@
     // Call audio uses the device's communication input and speaker. Legacy talk
     // stops this viewer's live audio until the camera speaker has finished playing.
     // The camera's room sound arrives at CALL_SAMPLE_RATE; the viewer's voice goes out at
-    // AUDIO_SAMPLE_RATE in both modes, the quality Hold to Talk has always had.
+    // AUDIO_SAMPLE_RATE in both modes, the quality Tap to Talk has always had.
     const CALL_SAMPLE_RATE = 16000;
     const TALK_PACKET_SECONDS = 0.12;
     // While the viewer speaks during a call, the camera's sound is turned down here, much as
-    // Hold to Talk stops it, so the browser's echo canceller does not cut the viewer's words.
+    // Tap to Talk stops it, so the browser's echo canceller does not cut the viewer's words.
     const CALL_DUCK_GAIN = 0.12;
     const CALL_SPEECH_RMS = 0.02;
     const CALL_DUCK_HOLD_MS = 700;
     let talk = null;
     let talkStatusKey = '';
-    let pttPointerId = null;
 
     function updateTalkUi() {
       const ptt = getElById('pttBtn');
       const call = getElById('callBtn');
       const status = getElById('talkStatus');
-      const holding = talk?.mode === 'ptt' && !talk.stopping;
+      const talking = talk?.mode === 'ptt' && !talk.stopping;
       const calling = talk?.mode === 'call' && !talk.stopping;
-      ptt.classList.toggle('ptt-active', holding);
-      ptt.disabled = Boolean(talk && !holding);
+      ptt.classList.toggle('ptt-active', talking);
+      ptt.setAttribute('aria-pressed', String(talking));
+      ptt.disabled = Boolean(talk && !talking);
       call.disabled = Boolean(talk && !calling);
       call.setAttribute('aria-pressed', String(calling));
       muteBtn.disabled = Boolean(talk);
-      setTranslatedIcon(ptt, holding ? 'camera.talking' : 'camera.holdToTalk');
+      setTranslatedIcon(ptt, talking ? 'camera.tapToStop' : 'camera.tapToTalk');
       setTranslatedIcon(call, calling ? 'camera.endCall' : 'camera.startCall');
       status.textContent = talkStatusKey ? t(talkStatusKey) : '';
       status.hidden = !talkStatusKey;
@@ -6684,34 +6684,10 @@
       }
     }
 
-    const pttBtn = getElById('pttBtn');
-    pttBtn.addEventListener('pointerdown', event => {
-      if (talk || event.button !== 0) return;
-      event.preventDefault();
-      pttPointerId = event.pointerId;
-      try { pttBtn.setPointerCapture(pttPointerId); } catch (_) {}
-      void startTalk('ptt');
-    });
-    function releasePtt(event) {
-      if (event.pointerId !== pttPointerId) return;
-      pttPointerId = null;
+    // Tap to Talk: one tap opens the microphone to the camera's speaker, the next tap closes it.
+    getElById('pttBtn').addEventListener('click', () => {
       if (talk?.mode === 'ptt') void stopTalk();
-    }
-    pttBtn.addEventListener('pointerup', releasePtt);
-    pttBtn.addEventListener('pointercancel', releasePtt);
-    pttBtn.addEventListener('lostpointercapture', releasePtt);
-    pttBtn.addEventListener('keydown', event => {
-      if (event.key !== ' ' && event.key !== 'Enter') return;
-      event.preventDefault();
-      if (!event.repeat) void startTalk('ptt');
-    });
-    pttBtn.addEventListener('keyup', event => {
-      if (event.key !== ' ' && event.key !== 'Enter') return;
-      event.preventDefault();
-      if (talk?.mode === 'ptt') void stopTalk();
-    });
-    pttBtn.addEventListener('blur', () => {
-      if (talk?.mode === 'ptt') void stopTalk();
+      else void startTalk('ptt');
     });
     getElById('callBtn').addEventListener('click', () => {
       if (talk?.mode === 'call') void stopTalk();

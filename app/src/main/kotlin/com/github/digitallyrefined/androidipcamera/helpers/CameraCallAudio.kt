@@ -71,7 +71,7 @@ internal class CameraCallAudio(context: Context, private val log: (String) -> Un
             } else {
                 audio.isSpeakerphoneOn = true
             }
-            // Hold to Talk plays at media volume, which is usually at maximum on a camera phone;
+            // Tap to Talk plays at media volume, which is usually at maximum on a camera phone;
             // a call plays at call volume, which is often far lower. Use the loudest call volume
             // for the call and put the old one back when it ends.
             runCatching {
@@ -217,7 +217,7 @@ internal class CameraCallAudio(context: Context, private val log: (String) -> Un
         /** The room microphone sent to the viewer. */
         const val RATE = 16000
         const val FRAME_BYTES = RATE * 2 / 50 // 20 ms of mono 16-bit PCM
-        /** The viewer's voice, at the same quality as Hold to Talk. */
+        /** The viewer's voice, at the same quality as Tap to Talk. */
         const val SPEAKER_RATE = 44100
         const val MAX_UPLOAD_BYTES = SPEAKER_RATE * 2 / 4
         private const val IDLE_MS = 8000L

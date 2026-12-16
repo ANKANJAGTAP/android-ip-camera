@@ -1269,7 +1269,7 @@ class StreamingServerHelper(
                 return
             }
 
-            // The viewer's microphone over one WebSocket for a whole Hold to Talk or call. The call
+            // The viewer's microphone over one WebSocket for a whole Tap to Talk or call. The call
             // id is part of the path: any address with a query string was already answered above
             // as a control command.
             val callSocketId = path.removePrefix(CALL_SOCKET_PREFIX).takeIf { path.startsWith(CALL_SOCKET_PREFIX) }
@@ -1591,7 +1591,7 @@ class StreamingServerHelper(
     }
 
     /**
-     * The viewer's microphone for one Hold to Talk or call: binary WebSocket messages of mono
+     * The viewer's microphone for one Tap to Talk or call: binary WebSocket messages of mono
      * 16-bit PCM, played as they arrive. One connection replaces a new HTTPS request per packet.
      */
     private fun serveTalkSocket(
@@ -1605,7 +1605,7 @@ class StreamingServerHelper(
         try {
             writer.print(TalkSocket.handshake(key))
             writer.flush()
-            onLog("Talk socket connected for ${if (call != null) "a call" else "Hold to Talk"}")
+            onLog("Talk socket connected for ${if (call != null) "a call" else "Tap to Talk"}")
             ensureTalkWatchdog()
             val play: (ByteArray) -> Boolean = if (call != null) call::write else ::writeTalkBytes
             while (!socket.isClosed) {
@@ -1615,7 +1615,7 @@ class StreamingServerHelper(
                         if (pcm.size % 2 != 0) break
                         if (pcm.isNotEmpty() && !play(pcm)) break
                     }
-                    // Sent when Hold to Talk is released: the viewer waits this long for the
+                    // Sent when Tap to Talk is stopped: the viewer waits this long for the
                     // speaker to finish before it starts listening again.
                     is TalkSocket.Message.Text -> if (message.text == TalkSocket.END) {
                         TalkSocket.sendText(output, (if (call == null) talkBufferedMs() else 0L).toString())

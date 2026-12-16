@@ -988,9 +988,11 @@
               <button id="flashBtn" class="btn btn-action" style="width:calc(50% - 4px); margin-bottom:0;" data-i18n="camera.flashOn"></button>
             </div>
 
-            <div>
-              <button id="muteBtn" class="btn btn-action" style="width: 49%;" data-i18n="camera.unmuteAudio"></button>
-              <button id="pttBtn" class="btn btn-action" style="width: 49%; margin-bottom: 0;" data-i18n="camera.holdToTalk"></button>
+            <div style="display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-bottom:8px;">
+              <button id="muteBtn" class="btn btn-action" style="margin-bottom:0;" data-i18n="camera.unmuteAudio"></button>
+              <button id="pttBtn" class="btn btn-action" style="margin-bottom:0; touch-action:none;" data-i18n="camera.holdToTalk"></button>
+              <button id="callBtn" class="btn btn-action" style="grid-column:1/-1; margin-bottom:0;" data-i18n="camera.startCall"></button>
+              <p id="talkStatus" role="status" style="grid-column:1/-1; margin:0;" hidden></p>
             </div>
 
             <div style="display:flex; gap:8px; margin-bottom:0;">
@@ -1933,7 +1935,7 @@
       try { updateFocusUi(); } catch (_) { }
       try { updateRecordingSummary(); } catch (_) { }
       try { updateScheduleStatus(); } catch (_) { }
-      try { updatePttUi(pttActive); } catch (_) { }
+      try { updateTalkUi(); } catch (_) { }
       try { updateCameraAeAvailability(); } catch (_) { }
       try { updateTorchHint(); } catch (_) { }
       try {
@@ -2718,11 +2720,11 @@
       return Math.max(videoDelayMs / 1000, AUDIO_MIN_LEAD_SEC);
     }
 
-    function startAudio(res, controller) {
+    function startAudio(res, controller, { rate = AUDIO_SAMPLE_RATE, onEnd } = {}) {
       const ctx = audioCtx;
       if (!ctx || !res.body || typeof res.body.getReader !== 'function')
         return false;
-      stopAudio();
+      if (controller !== audioAbort) stopAudio();
       audioAbort = controller;
       const out = ctx.createGain();
       out.connect(ctx.destination);
@@ -2731,13 +2733,16 @@
       let skip = WAV_HEADER_BYTES;
       let carry = new Uint8Array(0);
       let next = 0;
+      function ended() {
+        if (controller.signal.aborted || controller !== audioAbort) return;
+        stopAudio();
+        updateMuteButton();
+        if (onEnd) onEnd();
+      }
       function pump() {
         return reader.read().then(({ done, value }) => {
           if (done) {
-            if (!controller.signal.aborted) {
-              stopAudio();
-              updateMuteButton();
-            }
+            ended();
             return;
           }
           if (controller.signal.aborted)
@@ -2754,67 +2759,68 @@
             merged.set(bytes, carry.length);
             bytes = merged;
           }
-          const samples = bytes.length >> 1;
+          let samples = bytes.length >> 1;
           carry = bytes.slice(samples * 2);
+          if (onEnd) {
+            // After a network stall, retain only the newest voice and let queued audio drain.
+            if (next > ctx.currentTime + 0.35) return pump();
+            const recent = Math.min(samples, rate * 0.15);
+            bytes = bytes.subarray((samples - recent) * 2);
+            samples = recent;
+          }
           if (samples) {
             const pcm = new DataView(bytes.buffer, bytes.byteOffset, samples * 2);
             const data = new Float32Array(samples);
             for (let i = 0; i < samples; i++)
               data[i] = pcm.getInt16(i * 2, true) / 32768;
-            const buffer = ctx.createBuffer(AUDIO_CHANNELS, samples, AUDIO_SAMPLE_RATE);
+            const buffer = ctx.createBuffer(AUDIO_CHANNELS, samples, rate);
             buffer.copyToChannel(data, 0);
             const source = ctx.createBufferSource();
             source.buffer = buffer;
             source.connect(out);
             if (next < ctx.currentTime)
-              next = ctx.currentTime + audioLeadSeconds();
+              next = ctx.currentTime + (onEnd ? 0.08 : audioLeadSeconds());
             source.start(next);
             next += buffer.duration;
           }
           return pump();
         });
       }
-      pump().catch(() => {
-        if (!controller.signal.aborted) {
-          stopAudio();
-          updateMuteButton();
-        }
-      });
+      pump().catch(ended);
       return true;
     }
 
-    muteBtn.addEventListener('click', () => {
-      if (!audioOn) {
-        if (!unlockAudio()) {
-          alert(t('audio.unsupported'));
+    async function startListening(showPermissionError = false) {
+      const controller = new AbortController();
+      stopAudio();
+      audioAbort = controller;
+      try {
+        const res = await fetch('audio', {
+          cache: 'no-store', credentials: 'include', signal: controller.signal
+        });
+        if (controller.signal.aborted) return;
+        if (res.status === 403 && showPermissionError) alert(t('audio.micDenied'));
+        if (!res.ok || !startAudio(res, controller)) {
+          stopAudio();
           return;
         }
-        // The response that proves the microphone is available is the one that
-        // gets played, so there is no extra connection.
-        const controller = new AbortController();
-        fetch('audio', {
-          method: 'GET',
-          cache: 'no-store',
-          credentials: 'include',
-          signal: controller.signal
-        }).then(res => {
-          if (res.status === 403) {
-            alert(t('audio.micDenied'));
-            try { controller.abort(); } catch (_) { }
-            return;
-          }
-          if (!res.ok || !startAudio(res, controller)) {
-            try { controller.abort(); } catch (_) { }
-            return;
-          }
-          audioOn = true;
-          updateMuteButton();
-        }).catch(() => {
-          // Network or other error: keep muted and do not toggle button
-        });
-      } else {
+        audioOn = true;
+      } catch (_) {
+        if (controller !== audioAbort) return;
+        stopAudio();
+      } finally {
+        updateMuteButton();
+      }
+    }
+
+    muteBtn.addEventListener('click', () => {
+      if (audioAbort) {
         stopAudio();
         updateMuteButton();
+      } else if (unlockAudio()) {
+        void startListening(true);
+      } else {
+        alert(t('audio.unsupported'));
       }
     });
 
@@ -6314,187 +6320,265 @@
       input.addEventListener('click', (e) => e.stopPropagation());
     })();
 
-    // ---- Push-to-talk: stream the browser microphone to the phone's speaker ----
-    let pttActive = false;
-    let pttStream = null;
-    let pttCtx = null;
-    let pttSource = null;
-    let pttProcessor = null;
-    let pttGain = null;
+    // Call audio uses the device's communication input and speaker. Legacy talk
+    // stops this viewer's live audio until the camera speaker has finished playing.
+    const CALL_SAMPLE_RATE = 16000;
+    const TALK_PACKET_SECONDS = 0.12;
+    let talk = null;
+    let talkStatusKey = '';
     let pttPointerId = null;
-    let pttQueue = [];
-    let pttQueueBytes = 0;
-    const PTT_BUCKET = 44100;
 
-    function updatePttUi(active) {
-      const btn = getElById('pttBtn');
-      if (!btn) return;
-      btn.classList.toggle('ptt-active', active);
-      setTranslatedIcon(btn, active ? 'camera.talking' : 'camera.holdToTalk');
+    function updateTalkUi() {
+      const ptt = getElById('pttBtn');
+      const call = getElById('callBtn');
+      const status = getElById('talkStatus');
+      const holding = talk?.mode === 'ptt' && !talk.stopping;
+      const calling = talk?.mode === 'call' && !talk.stopping;
+      ptt.classList.toggle('ptt-active', holding);
+      ptt.disabled = Boolean(talk && !holding);
+      call.disabled = Boolean(talk && !calling);
+      call.setAttribute('aria-pressed', String(calling));
+      muteBtn.disabled = Boolean(talk);
+      setTranslatedIcon(ptt, holding ? 'camera.talking' : 'camera.holdToTalk');
+      setTranslatedIcon(call, calling ? 'camera.endCall' : 'camera.startCall');
+      status.textContent = talkStatusKey ? t(talkStatusKey) : '';
+      status.hidden = !talkStatusKey;
     }
 
-    function startTalk() {
-      if (pttActive) return;
-      if (!window.isSecureContext) {
-        return;
-      }
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        return;
-      }
-      let ctx;
-      try {
-        ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 44100 });
-      } catch (_) {
-        return;
-      }
-      pttCtx = ctx;
-      if (ctx.state === 'suspended') ctx.resume().catch(() => { });
-      const constraints = {
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
+    function setTalkStatus(key) {
+      talkStatusKey = key;
+      updateTalkUi();
+    }
+
+    function closeMicrophone(session) {
+      if (session.processor) session.processor.onaudioprocess = null;
+      session.processor?.disconnect();
+      session.source?.disconnect();
+      session.silent?.disconnect();
+      session.stream?.getTracks().forEach(track => track.stop());
+    }
+
+    async function stopTalk(status = '', resume = true) {
+      const session = talk;
+      if (!session || session.stopping) return;
+      if (session.mode === 'ptt' && !status && resume && !session.inFlight) sendMicPacket(session, true);
+      session.stopping = true;
+      closeMicrophone(session);
+      session.queued = new Uint8Array(0);
+
+      if (session.mode === 'call') {
+        session.controller?.abort();
+        session.packetController?.abort();
+        stopAudio();
+        if (session.id) {
+          const headers = { 'X-Camera-Call': session.id };
+          void fetch('audio/call/end', {
+            method: 'POST', credentials: 'include', headers, keepalive: true
+          }).catch(() => {});
         }
-      };
-      navigator.mediaDevices.getUserMedia(constraints)
-        .then(stream => {
-          pttStream = stream;
-          pttActive = true;
-          updatePttUi(true);
-          try {
-            const source = ctx.createMediaStreamSource(stream);
-            pttSource = source;
-            const processor = ctx.createScriptProcessor(4096, 1, 1);
-            pttProcessor = processor;
-            const gain = ctx.createGain();
-            gain.gain.value = 0;
-            pttGain = gain;
-            pttQueue = [];
-            pttQueueBytes = 0;
-            processor.onaudioprocess = (e) => {
-              const input = e.inputBuffer.getChannelData(0);
-              const view = new DataView(new ArrayBuffer(input.length * 2));
-              for (let i = 0; i < input.length; i++) {
-                const s = Math.max(-1, Math.min(1, input[i]));
-                view.setInt16(i * 2, (s < 0 ? s * 0x8000 : s * 0x7FFF), true);
-              }
-              pttQueue.push(new Uint8Array(view.buffer));
-              pttQueueBytes += input.length * 2;
-            };
-            talkSenderLoop();
-            source.connect(processor);
-            processor.connect(gain);
-            gain.connect(ctx.destination);
-            if (ctx.state === 'suspended') ctx.resume().catch(() => { });
-          } catch (err) {
-            stopTalk();
-          }
-        })
-        .catch(err => {
-          try { ctx.close(); } catch (_) { }
-          pttCtx = null;
-          updatePttUi(false);
-        });
+      } else if (session.sentPacket && resume) {
+        setTalkStatus(status || 'camera.talkFinishing');
+        await session.inFlight;
+        const remainingMs = session.playUntil - performance.now();
+        if (remainingMs > 0) await new Promise(resolve => setTimeout(resolve, remainingMs));
+      } else {
+        session.packetController?.abort();
+      }
+
+      talk = null;
+      setTalkStatus(status);
+      updateMuteButton();
+      if (resume && session.wasListening && !document.hidden) void startListening();
     }
 
-    function stopTalk() {
-      if (!pttActive) return;
-      pttActive = false;
-      if (pttProcessor) {
-        try { pttProcessor.disconnect(); } catch (_) { }
-        pttProcessor.onaudioprocess = null;
-        pttProcessor = null;
+    function encodeMicPacket(input, sourceRate, session) {
+      const step = sourceRate / session.rate;
+      const output = new Uint8Array((Math.ceil(input.length / step) + 1) * 2);
+      const pcm = new DataView(output.buffer);
+      let position = session.sampleOffset;
+      let bytes = 0;
+      while (position < input.length) {
+        const index = Math.floor(position);
+        const mix = position - index;
+        const sample = input[index] * (1 - mix) + input[Math.min(index + 1, input.length - 1)] * mix;
+        const clipped = Math.min(1, Math.max(-1, sample));
+        pcm.setInt16(bytes, clipped * (clipped < 0 ? 32768 : 32767), true);
+        position += step;
+        bytes += 2;
       }
-      if (pttSource) { try { pttSource.disconnect(); } catch (_) { } pttSource = null; }
-      if (pttGain) { try { pttGain.disconnect(); } catch (_) { } pttGain = null; }
-      if (pttStream) {
-        pttStream.getTracks().forEach(t => { try { t.stop(); } catch (_) { } });
-        pttStream = null;
-      }
-      if (pttCtx) { try { pttCtx.close(); } catch (_) { } pttCtx = null; }
-      updatePttUi(false);
+      session.sampleOffset = position - input.length;
+      return output.subarray(0, bytes);
     }
 
-    function takeFromQueue(n) {
-      const out = new Uint8Array(n);
-      let off = 0;
-      while (off < n) {
-        const head = pttQueue[0];
-        const take = Math.min(head.length, n - off);
-        out.set(head.subarray(0, take), off);
-        off += take;
-        if (take === head.length) pttQueue.shift();
-        else pttQueue[0] = head.subarray(take);
-      }
-      pttQueueBytes -= n;
-      return out;
+    function appendMicPacket(session, pcm) {
+      const retained = session.queued.subarray(Math.max(0, session.queued.length + pcm.length - 2 * session.packetBytes));
+      const queued = new Uint8Array(retained.length + pcm.length);
+      queued.set(retained);
+      queued.set(pcm, retained.length);
+      session.queued = queued;
+      sendMicPacket(session);
     }
 
-    async function sendPacket(packet) {
-      try {
-        const res = await fetch('audio/upload', {
+    function sendMicPacket(session, flush = false) {
+      const size = Math.min(session.queued.length, session.packetBytes);
+      if (session.stopping || session.inFlight || !size || (!flush && size < session.packetBytes)) return;
+      const packet = session.queued.subarray(0, size);
+      session.queued = session.queued.subarray(size);
+      const controller = new AbortController();
+      session.packetController = controller;
+      session.sentPacket = true;
+      const calling = session.mode === 'call';
+      const timeout = setTimeout(() => controller.abort(), 2200);
+      session.inFlight = (async () => {
+        // Until the phone confirms its playout position, assume its speaker still has audio.
+        if (!calling) session.playUntil = performance.now() + 1400;
+        const response = await fetch(calling ? 'audio/call/upload' : 'audio/upload', {
           method: 'POST',
           body: packet,
-          credentials: 'include'
+          credentials: 'include',
+          signal: controller.signal,
+          headers: calling ? { 'X-Camera-Call': session.id } : undefined
         });
-        return res.ok;
-      } catch (_) {
-        return false;
-      }
+        if (!response.ok) {
+          throw new Error(response.status === 429 ? 'camera.talkRateLimited' : 'camera.talkConnectionLost');
+        }
+        if (!calling) {
+          const reported = response.headers.get('X-Talk-Buffered-Ms');
+          const delay = reported === null ? 1200 : Number(reported);
+          session.playUntil = performance.now() + (Number.isFinite(delay) && delay >= 0 ? delay : 1200) + 220;
+        }
+      })().catch(error => {
+        if (!calling) session.playUntil = Math.max(session.playUntil, performance.now() + 1400);
+        if (!session.stopping) void stopTalk(
+          error.message === 'camera.talkRateLimited' ? error.message : 'camera.talkConnectionLost'
+        );
+      }).finally(() => {
+        clearTimeout(timeout);
+        session.inFlight = null;
+        session.packetController = null;
+        sendMicPacket(session);
+      });
     }
 
-    // Chrome rejects fetch streaming uploads over HTTP/1.x (it demands H2/QUIC), so
-    // instead of a ReadableStream body we send fixed-size PCM packets with a
-    // Content-Length. The server plays each packet and replies, which paces this loop.
-    async function talkSenderLoop() {
-      while (pttActive) {
-        if (pttQueueBytes >= PTT_BUCKET) {
-          const packet = takeFromQueue(PTT_BUCKET);
-          if (!await sendPacket(packet)) return;
-        } else {
-          await new Promise(r => setTimeout(r, 30));
-        }
+    async function startTalk(mode) {
+      if (talk || viewOnlyMode) return;
+      if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        setTalkStatus('camera.talkNeedsHttps');
+        return;
       }
-      if (pttQueueBytes > 0) {
-        const packet = takeFromQueue(pttQueueBytes);
-        await sendPacket(packet);
+      const ctx = unlockAudio();
+      if (!ctx) {
+        setTalkStatus('audio.unsupported');
+        return;
+      }
+
+      const rate = mode === 'call' ? CALL_SAMPLE_RATE : AUDIO_SAMPLE_RATE;
+      const session = {
+        mode, rate, packetBytes: Math.round(rate * TALK_PACKET_SECONDS) * 2,
+        queued: new Uint8Array(0), sampleOffset: 0, playUntil: 0,
+        wasListening: Boolean(audioAbort)
+      };
+      talk = session;
+      stopAudio();
+      updateMuteButton();
+      setTalkStatus('camera.talkConnecting');
+
+      let errorKey = 'camera.talkMicUnavailable';
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+        });
+        if (talk !== session || session.stopping) {
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
+        session.stream = stream;
+        if (mode === 'call') {
+          errorKey = 'camera.callUnavailable';
+          const controller = new AbortController();
+          session.controller = controller;
+          const timeout = setTimeout(() => controller.abort(), 8000);
+          let res;
+          try {
+            res = await fetch('audio/call', {
+              cache: 'no-store', credentials: 'include', signal: controller.signal
+            });
+          } finally {
+            clearTimeout(timeout);
+          }
+          if (talk !== session || session.stopping) return;
+          if (res.status === 429) errorKey = 'camera.talkRateLimited';
+          if (res.status === 409) errorKey = 'camera.callBusy';
+          session.id = res.headers.get('X-Camera-Call');
+          if (!res.ok || !session.id || !startAudio(res, controller, {
+            rate,
+            onEnd: () => void stopTalk('camera.talkConnectionLost')
+          })) throw new Error('Call audio unavailable');
+          audioOn = true;
+          updateMuteButton();
+        }
+
+        session.source = ctx.createMediaStreamSource(stream);
+        session.processor = ctx.createScriptProcessor(2048, 1, 1);
+        session.silent = ctx.createGain();
+        session.silent.gain.value = 0;
+        session.processor.onaudioprocess = event => {
+          if (session.stopping) return;
+          const input = event.inputBuffer.getChannelData(0);
+          appendMicPacket(session, encodeMicPacket(input, event.inputBuffer.sampleRate, session));
+        };
+        session.source.connect(session.processor);
+        session.processor.connect(session.silent);
+        session.silent.connect(ctx.destination);
+        stream.getAudioTracks().forEach(track => {
+          track.addEventListener('ended', () => {
+            if (talk === session) void stopTalk('camera.talkMicUnavailable');
+          });
+        });
+        setTalkStatus(mode === 'call' ? 'camera.callActive' : '');
+      } catch (_) {
+        if (talk === session) void stopTalk(errorKey);
       }
     }
 
     const pttBtn = getElById('pttBtn');
-    if (pttBtn) {
-      pttBtn.addEventListener('pointerdown', (e) => {
-        pttPointerId = e.pointerId;
-        try { pttBtn.setPointerCapture(e.pointerId); } catch (_) { }
-        e.preventDefault();
-        startTalk();
-      });
-      const endTalk = (e) => {
-        if (e.pointerId !== undefined && e.pointerId !== pttPointerId) return;
-        pttPointerId = null;
-        stopTalk();
-      };
-      pttBtn.addEventListener('pointerup', endTalk);
-      pttBtn.addEventListener('pointercancel', endTalk);
-      pttBtn.addEventListener('lostpointercapture', () => {
-        pttPointerId = null;
-        stopTalk();
-      });
-      // Space/Enter for keyboard accessibility
-      pttBtn.addEventListener('keydown', (e) => {
-        if ((e.key === ' ' || e.key === 'Enter') && !pttActive) {
-          e.preventDefault();
-          startTalk();
-        }
-      });
-      pttBtn.addEventListener('keyup', (e) => {
-        if ((e.key === ' ' || e.key === 'Enter') && pttActive) {
-          e.preventDefault();
-          stopTalk();
-        }
-      });
+    pttBtn.addEventListener('pointerdown', event => {
+      if (talk || event.button !== 0) return;
+      event.preventDefault();
+      pttPointerId = event.pointerId;
+      try { pttBtn.setPointerCapture(pttPointerId); } catch (_) {}
+      void startTalk('ptt');
+    });
+    function releasePtt(event) {
+      if (event.pointerId !== pttPointerId) return;
+      pttPointerId = null;
+      if (talk?.mode === 'ptt') void stopTalk();
     }
+    pttBtn.addEventListener('pointerup', releasePtt);
+    pttBtn.addEventListener('pointercancel', releasePtt);
+    pttBtn.addEventListener('lostpointercapture', releasePtt);
+    pttBtn.addEventListener('keydown', event => {
+      if (event.key !== ' ' && event.key !== 'Enter') return;
+      event.preventDefault();
+      if (!event.repeat) void startTalk('ptt');
+    });
+    pttBtn.addEventListener('keyup', event => {
+      if (event.key !== ' ' && event.key !== 'Enter') return;
+      event.preventDefault();
+      if (talk?.mode === 'ptt') void stopTalk();
+    });
+    pttBtn.addEventListener('blur', () => {
+      if (talk?.mode === 'ptt') void stopTalk();
+    });
+    getElById('callBtn').addEventListener('click', () => {
+      if (talk?.mode === 'call') void stopTalk();
+      else void startTalk('call');
+    });
+    addEventListener('pagehide', () => void stopTalk('', false));
+    addEventListener('offline', () => void stopTalk('camera.talkConnectionLost', false));
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) void stopTalk('', false);
+    });
 
     applyViewOnlyMode();
   </script>

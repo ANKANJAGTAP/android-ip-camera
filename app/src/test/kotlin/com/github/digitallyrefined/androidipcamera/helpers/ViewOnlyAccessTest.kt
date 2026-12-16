@@ -38,6 +38,9 @@ class ViewOnlyAccessTest {
         assertFalse(viewOnlyAllowsRequest("GET", "/info.json?refresh=1"))
         assertFalse(viewOnlyAllowsRequest("POST", "/video/mjpeg"))
         assertFalse(viewOnlyAllowsRequest("POST", "/audio/upload"))
+        assertFalse(viewOnlyAllowsRequest("GET", "/audio/call"))
+        assertFalse(viewOnlyAllowsRequest("POST", "/audio/call/upload"))
+        assertFalse(viewOnlyAllowsRequest("POST", "/audio/call/end"))
         assertFalse(viewOnlyAllowsRequest("GET", "/control/start"))
         assertFalse(viewOnlyAllowsRequest("GET", "/control/stop"))
     }

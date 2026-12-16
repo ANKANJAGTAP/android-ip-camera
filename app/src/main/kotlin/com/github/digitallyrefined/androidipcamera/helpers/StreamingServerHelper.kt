@@ -251,11 +251,12 @@ class StreamingServerHelper(
     // continuous speaker session instead of one track per request. A watchdog stops it
     // after a moment of silence, and the next packet lazily re-creates it.
     private val talkLock = Any()
+    private val callAudio = CameraCallAudio(context, onLog)
     private var talkTrack: AudioTrack? = null
     private var talkTrackActive = false
     private var talkLastWriteAt = 0L
-    @Volatile
-    private var talkWatchdogStarted = false
+    private var talkFramesWritten = 0L
+    private var talkWatchdog: Job? = null
 
     // SECURITY: Failed-login throttling (wrong or malformed credentials only)
     private val AUTH_CHALLENGE_HEADER = "WWW-Authenticate: Basic realm=\"Android IP Camera\"\r\n"
@@ -1009,7 +1010,7 @@ class StreamingServerHelper(
             }
 
             if (!isStreamingEnabled() &&
-                (path.startsWith("/video") || path == "/audio" || path == "/audio/raw" || path == "/audio/upload")
+                (path.startsWith("/video") || path == "/audio" || path.startsWith("/audio/"))
             ) {
                 writeFixedResponse(
                     writer, outputStream, "503 Service Unavailable", "text/plain",
@@ -1260,8 +1261,15 @@ class StreamingServerHelper(
                 return
             }
 
-            // ---- Push-to-talk: browser streams mic PCM to the phone's speaker ----
-            if (path == "/audio/upload" && httpMethod == "POST") {
+            if (path == "/audio/call" && httpMethod == "GET") {
+                serveCall(socket, writer, outputStream, generation)
+                return
+            }
+
+            // Browser microphone packets for push-to-talk or an active call.
+            if ((path == "/audio/upload" || path == "/audio/call/upload" || path == "/audio/call/end") &&
+                httpMethod == "POST"
+            ) {
                 val headerMap = headers.mapNotNull { hdr ->
                     val idx = hdr.indexOf(":")
                     if (idx == -1) return@mapNotNull null
@@ -1273,7 +1281,29 @@ class StreamingServerHelper(
                 }
                 val contentLength = headerMap["content-length"]?.toIntOrNull()
                 val chunked = headerMap["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
-                handleTalkUpload(socket, reader, writer, contentLength, chunked)
+                val call = callAudio.current()
+                val forCall = path != "/audio/upload"
+                if (forCall) {
+                    if (call == null || call.id != headerMap["x-camera-call"]) {
+                        writeFixedResponse(writer, outputStream, "409 Conflict", null, ByteArray(0))
+                        return
+                    }
+                    if (path == "/audio/call/end") {
+                        callAudio.close(call)
+                        writeFixedResponse(writer, outputStream, "204 No Content", null, ByteArray(0))
+                        return
+                    }
+                    if (chunked || contentLength == null ||
+                        contentLength !in 2..CameraCallAudio.MAX_UPLOAD_BYTES || contentLength % 2 != 0
+                    ) {
+                        writeFixedResponse(writer, outputStream, "400 Bad Request", null, ByteArray(0))
+                        return
+                    }
+                } else if (call != null) {
+                    writeFixedResponse(writer, outputStream, "409 Conflict", null, ByteArray(0))
+                    return
+                }
+                handleTalkUpload(socket, reader, writer, contentLength, chunked, call)
                 return
             }
 
@@ -1422,47 +1452,92 @@ class StreamingServerHelper(
         return result
     }
 
-    /**
-     * Push-to-talk upload: the web UI sends the browser-microphone 16-bit PCM (mono, 44.1 kHz)
-     * as fixed-size POST packets with Content-Length (Chrome refuses streamed upload bodies over
-     * HTTP/1.x). Each packet is appended to one shared [AudioTrack] and the response is sent
-     * immediately, so the browser stays ahead of playback (no growing latency). The blocking
-     * AudioTrack.write() provides natural back-pressure and keeps the phone's speaker in sync.
-     */
+    private fun serveCall(socket: Socket, writer: PrintWriter, output: OutputStream, generation: Long) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            writeFixedResponse(writer, output, "403 Forbidden", null, ByteArray(0))
+            return
+        }
+        val call = try {
+            synchronized(talkLock) {
+                if (generation != serverGeneration || !appInForeground || !isStreamingEnabled() ||
+                    callAudio.current() != null
+                ) throw CameraCallAudio.Busy()
+                clearTalkTrack()
+                callAudio.start(socket).also { ensureTalkWatchdog() }
+            }
+        } catch (_: CameraCallAudio.Busy) {
+            writeFixedResponse(writer, output, "409 Conflict", null, ByteArray(0))
+            return
+        } catch (failure: Exception) {
+            onLog("Call audio unavailable: ${failure.message}")
+            writeFixedResponse(writer, output, "503 Service Unavailable", null, ByteArray(0))
+            return
+        }
+        audioClients.add(socket)
+        try {
+            writer.print(
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nCache-Control: no-store\r\n" +
+                    "X-Camera-Call: ${call.id}\r\nTransfer-Encoding: chunked\r\n\r\n"
+            )
+            writer.flush()
+            val header = createWavHeader(sampleRate = CameraCallAudio.RATE, bitsPerSample = 16, channels = 1)
+            writeChunk(output, header, header.size)
+            val pcm = ByteArray(CameraCallAudio.FRAME_BYTES)
+            while (!socket.isClosed && callAudio.current() === call && appInForeground) {
+                val count = call.read(pcm)
+                if (count <= 0) break
+                writeChunk(output, pcm, count)
+            }
+        } catch (_: IOException) {
+            // The viewer hung up or lost its streaming connection.
+        } finally {
+            audioClients.remove(socket)
+            callAudio.close(call)
+        }
+    }
+
+    /** Blocking speaker writes pace the browser's fixed-size, mono 16-bit PCM packets. */
     private fun handleTalkUpload(
         socket: Socket,
         reader: BufferedReader,
         writer: PrintWriter,
         contentLength: Int?,
-        chunked: Boolean
+        chunked: Boolean,
+        call: CameraCallAudio.Session?,
     ) {
         val outputStream = socket.getOutputStream()
         var headersSent = false
         try {
             ensureTalkWatchdog()
+            val play: (ByteArray) -> Boolean = if (call != null) call::write else ::writeTalkBytes
             val completed: Boolean
             if (chunked || contentLength == null) {
-                completed = readChunkedBody(reader) { chunk -> writeTalkBytes(chunk) }
+                completed = readChunkedBody(reader, play)
             } else {
                 var remaining = contentLength
                 val charBuf = CharArray(8192)
                 var clean = true
                 while (remaining > 0 && clean) {
                     val want = minOf(charBuf.size, remaining)
-                    val n = reader.read(charBuf, 0, want)
-                    if (n <= 0) {
-                        clean = false
-                        break
+                    var received = 0
+                    while (received < want) {
+                        val count = reader.read(charBuf, received, want - received)
+                        if (count <= 0) {
+                            clean = false
+                            break
+                        }
+                        received += count
                     }
-                    val chunk = ByteArray(n)
-                    for (i in 0 until n) chunk[i] = charBuf[i].code.toByte()
-                    remaining -= n
-                    clean = writeTalkBytes(chunk)
+                    if (!clean) break
+                    val chunk = ByteArray(want) { charBuf[it].code.toByte() }
+                    remaining -= want
+                    clean = play(chunk)
                 }
                 completed = clean && remaining <= 0
             }
             if (completed) {
-                writeFixedResponse(writer, outputStream, "200 OK", "text/plain", "OK\r\n")
+                val headers = if (call == null) "X-Talk-Buffered-Ms: ${talkBufferedMs()}\r\n" else ""
+                writeFixedResponse(writer, outputStream, "200 OK", "text/plain", "OK\r\n", headers)
                 headersSent = true
             } else {
                 onLog("Talk: packet dropped (incomplete body)")
@@ -1489,6 +1564,7 @@ class StreamingServerHelper(
     private fun writeTalkBytes(chunk: ByteArray): Boolean {
         return synchronized(talkLock) {
             try {
+                if (callAudio.current() != null) return@writeTalkBytes false
                 if (talkTrack == null) {
                     val minBuf = AudioTrack.getMinBufferSize(
                         44100,
@@ -1513,13 +1589,16 @@ class StreamingServerHelper(
                                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                                 .build()
                         )
-                        .setBufferSizeInBytes(maxOf(minBuf * 2, 88 * 1024))
+                        .setBufferSizeInBytes(maxOf(minBuf * 2, 22050))
                         .setTransferMode(AudioTrack.MODE_STREAM)
                         .build()
                     if (track.state != AudioTrack.STATE_INITIALIZED) {
                         track.release()
                         onLog("Talk: AudioTrack could not be initialized (no audio output available)")
                         return@writeTalkBytes false
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        track.setStartThresholdInFrames(44100 / 50)
                     }
                     talkTrack = track
                 }
@@ -1536,8 +1615,10 @@ class StreamingServerHelper(
                         return@writeTalkBytes false
                     }
                     off += written
+                    talkFramesWritten += written / 2
                 }
-                talkLastWriteAt = System.currentTimeMillis()
+                    talkLastWriteAt = android.os.SystemClock.elapsedRealtime()
+                ensureTalkWatchdog()
                 true
             } catch (e: Exception) {
                 onLog("Talk: AudioTrack write error: ${e.message}")
@@ -1546,41 +1627,39 @@ class StreamingServerHelper(
         }
     }
 
-    private fun ensureTalkWatchdog() {
-        if (talkWatchdogStarted) return
-        synchronized(talkLock) {
-            if (talkWatchdogStarted) return
-            talkWatchdogStarted = true
-        }
-        Thread {
-            try {
-                while (true) {
-                    try {
-                        Thread.sleep(500)
-                    } catch (_: InterruptedException) {
-                        break
+    private fun talkBufferedMs(): Long = synchronized(talkLock) {
+        val played = talkTrack?.playbackHeadPosition?.toUInt()?.toLong() ?: return 0L
+        ((talkFramesWritten - played).coerceAtLeast(0L) * 1000 / 44100)
+    }
+
+    /** Must be called with talkLock held. */
+    private fun clearTalkTrack() {
+        runCatching { talkTrack?.pause() }
+        runCatching { talkTrack?.flush() }
+        runCatching { talkTrack?.release() }
+        talkTrack = null
+        talkTrackActive = false
+        talkLastWriteAt = 0L
+        talkFramesWritten = 0L
+    }
+
+    private fun ensureTalkWatchdog(): Unit = synchronized(talkLock) {
+        if (talkWatchdog?.isActive == true) return
+        talkWatchdog = CoroutineScope(Dispatchers.IO).launch {
+            while (isActive) {
+                kotlinx.coroutines.delay(500)
+                val idle = synchronized(talkLock) {
+                    if (talkLastWriteAt != 0L && android.os.SystemClock.elapsedRealtime() - talkLastWriteAt > 1500) {
+                        clearTalkTrack()
                     }
-                    if (talkLastWriteAt != 0L && System.currentTimeMillis() - talkLastWriteAt > 1500) {
-                        synchronized(talkLock) {
-                            if (System.currentTimeMillis() - talkLastWriteAt > 1500) {
-                                talkLastWriteAt = 0L
-                                try {
-                                    talkTrack?.stop()
-                                } catch (_: Exception) {
-                                }
-                                try {
-                                    talkTrack?.release()
-                                } catch (_: Exception) {
-                                }
-                                talkTrack = null
-                                talkTrackActive = false
-                            }
-                        }
-                    }
+                    callAudio.closeExpired()
+                    val noAudio = talkTrack == null && callAudio.current() == null
+                    if (noAudio) talkWatchdog = null
+                    noAudio
                 }
-            } catch (_: Exception) {
+                if (idle) break
             }
-        }.also { it.isDaemon = true }.start()
+        }
     }
 
     /**
@@ -1788,6 +1867,12 @@ class StreamingServerHelper(
         clients.clear()
         h264Clients.clear()
         audioClients.clear()
+        synchronized(talkLock) {
+            callAudio.close()
+            clearTalkTrack()
+            talkWatchdog?.cancel()
+            talkWatchdog = null
+        }
         (clientsToClose + h264ClientsToClose).forEach { client ->
             try {
                 client.socket.close()

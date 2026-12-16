@@ -654,11 +654,15 @@ class StreamingService : LifecycleService() {
         }
         lifecycleScope.launch(Dispatchers.IO) { CloudRecordings(this@StreamingService).uploadLoop() }
         lifecycleScope.launch(Dispatchers.IO) { DriveRecordings(this@StreamingService).uploadLoop() }
-        // A clip cut off when the app was last stopped mid-recording can never play or upload.
+        // A clip cut off when the app was last stopped mid-recording can never play or upload. The
+        // second pass catches the one written seconds before the stop, which the first skips.
         lifecycleScope.launch(Dispatchers.IO) {
-            val removed = RecordingsHelper.removeUnfinished(this@StreamingService) { localRecorder?.currentRelativePath() }
-            if (removed > 0) {
-                recordLog(AppLogSource.RECORDING, "Removed $removed unfinished clip(s) left when the app was last stopped mid-recording")
+            repeat(2) { pass ->
+                if (pass > 0) delay(3 * 60_000L)
+                val removed = RecordingsHelper.removeUnfinished(this@StreamingService) { localRecorder?.currentRelativePath() }
+                if (removed > 0) {
+                    recordLog(AppLogSource.RECORDING, "Removed $removed unfinished clip(s) left when the app was last stopped mid-recording")
+                }
             }
         }
         startCameraWatchdog()
